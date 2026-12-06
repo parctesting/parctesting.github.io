@@ -169,6 +169,10 @@ export const VE_PAGES = [
      and the scripts in a reader frame). Locked because it carries the session's
      Zoom link and is for VEs only. Its code is the public js/ve-dashboard.js. */
   'pages/ve-dashboard.html',
+  /* The VE Portal: the dashboard with sign-in and roles (VE, Team Lead, Admin).
+     Its code is the public js/ve-portal.js and css/ve-portal.css; its data sits
+     behind a Google Apps Script web app (parc-scripts apps_script/ve_portal.gs). */
+  'pages/ve-portal.html',
 ];
 
 /** Deleted by the retheme pass: orphaned duplicates with broken relative paths. */
@@ -402,6 +406,7 @@ export const VE_TITLES = {
   'Online_ScriptZ.html': 'Break Out Room Zulu (Z)',
   'Online_SetupSheet_IS.html': 'Setup Sheet',
   've-dashboard.html': 'VE Session Dashboard',
+  've-portal.html': 'VE Portal',
 };
 
 /** Every VE unlock shell gets this. The real title is restored by js/ve-lock.js

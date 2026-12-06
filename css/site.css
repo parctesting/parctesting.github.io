@@ -812,6 +812,11 @@ a.dropbtn--team:focus-visible {
    at most one quiet one beside it. The exam-type pages used to stop dead, or send
    the candidate back to the start of the instructions. */
 .callout--next { margin: var(--sp-6) 0 var(--sp-5); }
+/* Reassurance from the exam team (owner, 2026-12-06): the information box with a
+   green edge, so it reads as support rather than a rule or a warning. */
+.callout--assure { margin: var(--sp-6) 0; border-left-color: var(--good, #1C6340); }
+.callout--assure p { margin: 0 0 var(--sp-3); }
+.callout--assure p:last-child { margin-bottom: 0; }
 .callout--next p { margin: 0 0 var(--sp-3); }
 .callout--next .callout__actions { display: flex; flex-wrap: wrap; gap: var(--sp-3); margin: var(--sp-4) 0 0; }
 
@@ -964,10 +969,17 @@ a.dropbtn--team:focus-visible {
 .ve-file__page canvas { display: block; width: 100%; height: 100%; }
 
 /* ---------- schedule page ------------------------------------------------ */
+/* Full width with the explanation beside the form, so the box reads as the
+   schedule's entry point rather than a narrow form, and takes less height. */
 .age-gate {
-  max-width: 34rem; margin: var(--sp-6) auto;
+  margin: var(--sp-6) 0;
   padding: var(--sp-5); background: var(--surface-2);
   border: 1px solid var(--line); border-radius: var(--radius);
+  display: grid; gap: var(--sp-2) var(--sp-6);
+}
+@media (min-width: 48rem) {
+  .age-gate { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; }
+  .age-gate__safe { margin-bottom: 0; }
 }
 .age-gate h2 { margin-top: 0; font-size: var(--step-1); }
 .age-gate__fields { display: flex; flex-wrap: wrap; gap: var(--sp-3); border: 0; padding: 0; margin: 0 0 var(--sp-3); }

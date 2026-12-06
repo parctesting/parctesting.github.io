@@ -145,6 +145,9 @@
     <p><strong>Requirements Before Booking</strong></p>
     <ul>
       <li>An FCC Registration Number (FRN).</li>
+      <li>The name on the registration must <strong>exactly match the photo
+        identification</strong>: first name, middle initial, last name, and any suffix such as
+        Jr, Sr, II or III.</li>
       <li>The <strong>same email address</strong> must be used to book, pay and register.</li>
       <li>The $15 examination fee is non-refundable; it is forwarded to the ARRL VEC.</li>
       <li>Candidates must read the online testing overview and the instructions before
@@ -156,14 +159,18 @@
     </p>
   </div>
 
-  <div id="schedule" data-availability-endpoint="https://parc-availability.collinpikeusa.workers.dev">
+  <div id="schedule" data-availability-endpoint="https://parc-availability.collinpikeusa.workers.dev" data-next-available-endpoint="">
 
     <div class="age-gate" id="age-gate">
-        <h2>Date of Birth</h2>
-        <p class="age-gate__why">Enter your date of birth to display the applicable session times. This step is optional.</p>
+      <div class="age-gate__intro">
+        <h2>Find an Exam Time and Book</h2>
+        <p class="age-gate__why">Enter your date of birth and select <strong>Show Available
+          Times</strong> to open the schedule, or select <strong>Prefer Not to Say</strong>.
+          The schedule shows the exam times that apply to you.</p>
         <p class="age-gate__safe"><strong>Your date of birth remains on your device.</strong> It is
           not sent to PARC or to Calendly and is not stored. It is used once, in your browser,
           to determine which times to display.</p>
+      </div>
       <form id="age-form" class="age-gate__form">
         <fieldset class="age-gate__fields">
           <legend class="noDisplay">Date of birth</legend>
@@ -278,6 +285,8 @@
       <p>A registration link is emailed within 48 hours and must be completed immediately. The
         Zoom link is emailed at least 45 minutes before the examination, and candidates join 45
         minutes early. Prepare the room, computer and second device in the meantime.</p>
+      <p>On the day, highly experienced examiners conduct the session, and their goal is to
+        help each candidate complete the examination successfully.</p>
       <p class="callout__actions"><a class="btn" href="Online_Preparation.html">Prepare for Your Session</a></p>
     </div>
   </div>

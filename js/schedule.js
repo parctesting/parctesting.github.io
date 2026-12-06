@@ -57,6 +57,10 @@
   })();
 
   var WORKER_URL = (root.getAttribute('data-availability-endpoint') || '').trim();
+  /* The VE Portal's Apps Script web app. An Admin there can push the earliest
+     bookable time a few hours ahead when the VE team cannot cover the next
+     sessions; this page then hides every time before it. Empty: no push. */
+  var NEXT_URL = (root.getAttribute('data-next-available-endpoint') || '').trim();
   var SNAPSHOT_URL = BASE + 'data/availability.json';
   var BOOK_DIRECT = 'https://calendly.com/parctesting';
   /* Every link that opens a new tab says so to screen readers; the page's other
@@ -98,7 +102,7 @@
 
   var state = {
     audience: null, data: null, tz: guessTz(),
-    month: null, selectedDay: null, youthOnly: false, live: false,
+    month: null, selectedDay: null, youthOnly: false, live: false, notBefore: 0,
     sessions: {},          // letter -> enabled
     bands: {},             // band id -> enabled
     index: {},             // slot instant, as UTC ISO -> merged slot
@@ -263,8 +267,33 @@
   }
 
   /* ---- load ------------------------------------------------------------- */
+  /** Ask the VE Portal for the earliest bookable time, now and every two
+   *  minutes while the page is open, so a push or a cleared push shows up
+   *  without a reload. Any failure leaves the times as they are. */
+  function watchNextAvailable() {
+    if (!NEXT_URL || !window.fetch) return;
+    var check = function () {
+      if (document.hidden) return;
+      fetch(NEXT_URL + (NEXT_URL.indexOf('?') < 0 ? '?' : '&') + 'calendar=status', { cache: 'no-store' })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) {
+          if (!d || !d.ok) return;
+          var t = d.earliest ? Date.parse(d.earliest) : 0;
+          var next = t > Date.now() ? t : 0;
+          if (next === (state.notBefore || 0)) return;
+          state.notBefore = next;
+          if (state.data && !document.getElementById('calendars').hidden) render();
+        })
+        .catch(function () {});
+    };
+    check();
+    setInterval(check, 120000);
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) check(); });
+  }
+
   function start(audience) {
     state.audience = audience;
+    watchNextAvailable();
     document.getElementById('age-gate').hidden = true;
     var cal = document.getElementById('calendars');
     cal.hidden = false;
@@ -300,7 +329,7 @@
   }
 
   function firstOpen() {
-    var now = Date.now(), slots = state.data.slots;
+    var now = Math.max(Date.now(), state.notBefore || 0), slots = state.data.slots;
     for (var i = 0; i < slots.length; i++) {
       if (Date.parse(slots[i].start) > now) return slots[i];
     }
@@ -597,14 +626,14 @@
     /* A slot that has already started cannot be booked, and offering one sends a
        candidate to a Calendly page that turns them away. Checked on every render,
        so a tab left open overnight drops them as well. */
-    var now = Date.now();
+    var now = Date.now(), notBefore = state.notBefore || 0;
     state.monthOpen = 0;
     state.data.slots.forEach(function (s) {
       var t = Date.parse(s.start);
       /* Only the month on screen, with a day either side for other zones. Every
          loaded month is held, and formatting all of them on every render would
          make the calendar sluggish once a candidate has looked a few months out. */
-      if (t < span.from || t >= span.to || t <= now) return;
+      if (t < span.from || t >= span.to || t <= now || t < notBefore) return;
       var d = new Date(t);
       var keep = s.sessions.filter(function (x) { return state.sessions[x.letter]; });
       if (!keep.length) return;
@@ -677,6 +706,11 @@
          settled at booking; stating them here would invite people to work the
          date of birth backwards from the answer. */
       html = 'Sessions for candidates 18 and under are marked “Youth”.';
+    }
+    if (state.notBefore > Date.now() && status !== 'failed' && !isLoading(status)) {
+      html = 'The next available examination time is ' + new Intl.DateTimeFormat('en-US', { timeZone: state.tz,
+        weekday: 'long', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' })
+        .format(new Date(state.notBefore)) + '.' + (html ? ' ' + html : '');
     }
     sum.innerHTML = html;
     sum.hidden = !html;

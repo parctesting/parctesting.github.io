@@ -1,0 +1,2644 @@
+/**
+ * PARC VE Portal (pages/ve-portal.html)
+ *
+ * One page, three levels:
+ *   VE         session workspace: stopwatch, score, notes, reader scripts.
+ *              Starting the stopwatch and saving a result are reported to
+ *              the Team Lead.
+ *   Team Lead  + Session Board (every applicant's time, score and result for a
+ *              session, with flags and a Verify step) and the PARC Phonebook.
+ *   Admin      + VE Manifest (add, edit, deactivate VEs, roles, PINs,
+ *              accreditation dates) and VE Page-Out.
+ *
+ * Data goes through one function, call(action, data). With data-api set on
+ * <main> it posts to the Google Apps Script web app (apps-script/Code.gs),
+ * which checks the signed-in VE's role on every request. With data-api empty
+ * the page runs in demo mode on sample data in this browser.
+ *
+ * Hiding tabs here is convenience, not security: the server decides what
+ * each role may read and change.
+ */
+(function () {
+  'use strict';
+
+  /* Panels can be popped out into their own window, so look there too. */
+  var popWins = [];
+  function docs() { return [document].concat(popWins.map(function (w) { try { return w.document; } catch (e) { return null; } }).filter(Boolean)); }
+  var $ = function (id) {
+    var e = document.getElementById(id);
+    for (var i = 0; !e && i < popWins.length; i++) { try { e = popWins[i].document.getElementById(id); } catch (x) {} }
+    return e;
+  };
+  function qsa(sel) { return docs().reduce(function (a, d) { return a.concat(Array.prototype.slice.call(d.querySelectorAll(sel))); }, []); }
+  function qs(sel) { return qsa(sel)[0] || null; }
+  var main = $('main');
+  if (!main) return;
+
+  var API = (main.getAttribute('data-api') || '').trim();
+  var DEMO = !API;
+  var ROLES = ['VE', 'Team Lead', 'Admin'];
+  var EXAMS = {
+    KT: { name: 'Technician', out: 35, pass: 26 },
+    AG: { name: 'General', out: 35, pass: 26 },
+    AE: { name: 'Extra', out: 50, pass: 37 }
+  };
+  /* PARC session codes. sessionFor() picks one from a booking's start time in
+     Central time; the rules are listed there. */
+  var SESSIONS = [
+    ['GM', 'Morning'], ['MK', 'Afternoon (weekday)'], ['MJ', 'Afternoon (weekend)'],
+    ['TW', 'Evening (Tue/Wed)'], ['SS', 'Evening (Sat/Sun)'], ['LN', 'Late Night'],
+    ['WN', 'Very Late Night'], ['VC', 'Vampire Session'], ['SP', 'Special']
+  ];
+  /* SQ: how the applicant found PARC. Alphabetical, Other last; Other's code is
+     whatever the VE types, stored as "OTHER:<text>". */
+  var SQ = [['ARRL', 'ARRL'], ['HRP', 'Ham Radio Prep'], ['HS', 'Hamstudy.org'], ['ONL', 'Online Search'],
+            ['REF', 'Referral'], ['RPT', 'Repeat Applicant']];
+  function sqText(v) { v = String(v || ''); return v.indexOf('OTHER:') === 0 ? v.slice(6) : v; }
+  function sqValid(v) { v = String(v || ''); return SQ.some(function (x) { return x[0] === v; }) || /^OTHER:\S/.test(v); }
+  var SESSION_NAME = {};
+  SESSIONS.forEach(function (s) { SESSION_NAME[s[0]] = s[1]; });
+  function sessionLabel(code) { return SESSION_NAME[code] ? code + ' · ' + SESSION_NAME[code] : (code || ''); }
+  /* RM0 is the main room (or the only room); RM1 and up are breakout rooms. */
+  var ROOMS = ['RM0', 'RM1', 'RM2', 'RM3', 'RM4', 'RM5', 'RM6', 'RM7', 'RM8', 'RM9'];
+  var ROOM_OPTS = ROOMS.map(function (r, i) { return [r, i ? r + ' · Breakout ' + i : 'RM0 · Main']; });
+  /* VE functions, for a session and for an individual exam. */
+  var FUNCS = [
+    ['RECD', 'Record'], ['READ', 'Guide / Reader'], ['TIME', 'Time keeper'], ['AUTH', 'Authorizer'],
+    ['LINK', 'Posts post-exam info link'], ['DRAW', 'Draws boxes / pointer'],
+    ['ASET', 'Sets up applicant'], ['ZOOM', 'Zoom controller'], ['ADMN', 'Admin / support']
+  ];
+  var FUNC_OPTS = FUNCS.map(function (f) { return [f[0], f[0] + ' · ' + f[1]]; });
+  var FUNC_NAME = {};
+  FUNCS.forEach(function (f) { FUNC_NAME[f[0]] = f[1]; });
+  function isYouth(a) { a = parseInt(a, 10); return a > 0 && a <= 17; }
+  var OVERTIME_MIN = 60;          // in-progress rows are flagged after this
+  var CENTRAL = 'America/Chicago';
+
+  function rank(role) { return ROLES.indexOf(role); }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function uid() {
+    if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+    return 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+  }
+  function centralDate(d) {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: CENTRAL, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d || new Date());
+  }
+  function centralHour(d) {
+    return +new Intl.DateTimeFormat('en-US', { timeZone: CENTRAL, hour: 'numeric', hourCycle: 'h23' }).format(d || new Date());
+  }
+  /** Weekday (0 Sun to 6 Sat) and minutes past midnight, in Central time. */
+  function centralParts(d) {
+    var p = {};
+    new Intl.DateTimeFormat('en-US', { timeZone: CENTRAL, weekday: 'short', hour: 'numeric', minute: 'numeric', hourCycle: 'h23' })
+      .formatToParts(d).forEach(function (x) { p[x.type] = x.value; });
+    return { dow: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(p.weekday), mins: (+p.hour % 24) * 60 + +p.minute };
+  }
+  /**
+   * The PARC session code for an exam starting at d (Central time).
+   * Each window includes its start and stops just before its end:
+   *   12:00-2:59 AM  VC  Vampire Session
+   *    7:00-7:59 AM  GM  Morning
+   *   12:00-12:59 PM MK  Afternoon, Mon-Fri   |  MJ Sat/Sun
+   *    5:00-6:59 PM  TW  Evening, Tue/Wed     |  SS Sat/Sun
+   *    7:00-8:59 PM  LN  Late Night
+   *   11:00-11:59 PM WN  Very Late Night
+   *   any other time SP  Special  (including 5-7 PM Mon, Thu and Fri)
+   */
+  function sessionFor(d) {
+    var c = centralParts(d), m = c.mins, weekend = c.dow === 0 || c.dow === 6;
+    if (m < 180) return 'VC';
+    if (m >= 420 && m < 480) return 'GM';
+    if (m >= 720 && m < 780) return weekend ? 'MJ' : 'MK';
+    if (m >= 1020 && m < 1140) {
+      if (c.dow === 2 || c.dow === 3) return 'TW';
+      if (weekend) return 'SS';
+      return 'SP';
+    }
+    if (m >= 1140 && m < 1260) return 'LN';
+    if (m >= 1380) return 'WN';
+    return 'SP';
+  }
+  function defaultSlot() { return sessionFor(new Date()); }
+  /** A Date for a wall-clock time in Central on a YYYY-MM-DD day. */
+  function centralWall(ymd, hh, mm) {
+    var p = ymd.split('-').map(Number), guess = Date.UTC(p[0], p[1] - 1, p[2], hh, mm);
+    for (var i = 0; i < 2; i++) {
+      var c = centralParts(new Date(guess));
+      var want = hh * 60 + mm, have = c.mins, diff = want - have;
+      if (diff > 720) diff -= 1440; if (diff < -720) diff += 1440;
+      guess += diff * 60000;
+    }
+    return new Date(guess);
+  }
+  /** "2026-12-02T20:30:00-06:00": the Central wall time with its offset, as Calendly links use. */
+  function isoCentral(d) {
+    var p = {};
+    new Intl.DateTimeFormat('en-US', { timeZone: CENTRAL, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23', timeZoneName: 'longOffset' })
+      .formatToParts(d).forEach(function (x) { p[x.type] = x.value; });
+    var off = (p.timeZoneName || 'GMT-06:00').replace('GMT', '') || '+00:00';
+    return p.year + '-' + p.month + '-' + p.day + 'T' + p.hour + ':' + p.minute + ':' + p.second + off;
+  }
+  function centralClock(iso) {
+    return new Date(iso).toLocaleTimeString('en-US', { timeZone: CENTRAL, hour: 'numeric', minute: '2-digit' });
+  }
+  function normName(s) { return String(s || '').toLowerCase().replace(/[^a-z]/g, ''); }
+  function examBadges(exams) {
+    return (exams || []).map(function (x) {
+      return '<span class="vp-exam" title="' + esc((EXAMS[x] || {}).name || x) + '">' + esc(x) + '</span>';
+    }).join(' ');
+  }
+  function fmtDur(sec) {
+    sec = Math.max(0, Math.round(sec || 0));
+    var h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60;
+    var mm = String(m).padStart(2, '0'), ss = String(s).padStart(2, '0');
+    return h ? h + ':' + mm + ':' + ss : mm + ':' + ss;
+  }
+  function utcStamp(d) { return (d || new Date()).toISOString().slice(0, 16).replace('T', ' ') + 'Z'; }
+  function utcTime(iso) { return iso ? new Date(iso).toISOString().slice(11, 16) : '—'; }
+  function localWhen(iso) {
+    return iso ? new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—';
+  }
+  function daysUntil(dateStr) {
+    if (!dateStr) return null;
+    var t = new Date(dateStr + 'T12:00:00Z').getTime();
+    return Math.round((t - Date.now()) / 86400000);
+  }
+  function fillSelect(sel, values, first) {
+    sel.innerHTML = (first ? '<option value="">' + esc(first) + '</option>' : '') +
+      values.map(function (v) {
+        return Array.isArray(v) ? '<option value="' + esc(v[0]) + '">' + esc(v[1]) + '</option>' : '<option>' + esc(v) + '</option>';
+      }).join('');
+  }
+  function download(name, text, type) {
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([text], { type: type || 'text/plain' }));
+    a.download = name;
+    document.body.appendChild(a); a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+  }
+  function csv(rows) {
+    return rows.map(function (r) {
+      return r.map(function (v) {
+        v = v == null ? '' : String(v);
+        return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
+      }).join(',');
+    }).join('\r\n');
+  }
+  function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
+    return new Promise(function (ok, fail) {
+      var t = document.createElement('textarea'); t.value = text; t.className = 've-allow-copy';
+      t.style.position = 'fixed'; t.style.opacity = '0'; document.body.appendChild(t); t.select();
+      try { document.execCommand('copy') ? ok() : fail(); } catch (e) { fail(e); }
+      t.remove();
+    });
+  }
+  function say(el, msg, kind) {
+    if (!el) return;
+    el.textContent = msg || '';
+    el.classList.remove('is-error', 'is-ok');
+    if (kind) el.classList.add('is-' + kind);
+  }
+
+  /* ------------------------------------------------------------------ store */
+  var store = {
+    get: function (area, k, d) { try { var v = area.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
+    set: function (area, k, v) { try { area.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } },
+    del: function (area, k) { try { area.removeItem(k); } catch (e) {} }
+  };
+  var LS = window.localStorage, SS = window.sessionStorage;
+  var settings = store.get(LS, 'vp-settings', { telegram: '', zoom: '', size: 'normal', remember: true });
+  function wsArea() { return settings.remember ? LS : SS; }
+
+  /* ===================================================== Activity Log (shared) */
+  // Every change is recorded with the VE who made it. The server does this for
+  // the live portal; the demo keeps the same log in this browser.
+  var READ_ONLY = { 'me': 1, 'schedule.list': 1, 'results.list': 1, 'phonebook.list': 1, 'manifest.list': 1, 'pageout.list': 1,
+    'session.roster': 1, 'exam.crew': 1, 'obs.list': 1, 'calendar.status': 1, 'replacement.list': 1, 'retest.list': 1, 'activity.list': 1 };
+  function auditText(a, r) {
+    var rec = r.rec || {}, v = r.ve || {}, p = r.pageout || {}, sq = function (x) { return String(x || '').replace(/^OTHER:/, ''); };
+    switch (a) {
+      case 'results.upsert':  return [rec.status === 'Reported' ? 'Saved exam result' : 'Exam in progress',
+        [rec.applicant, rec.exam, rec.score != null ? rec.score + '/' + rec.out : '', rec.elapsed ? Math.round(rec.elapsed / 60) + ' min' : '',
+         rec.sq ? 'SQ ' + sq(rec.sq) : '', rec.slot, rec.room].filter(Boolean).join(' · ')];
+      case 'results.verify':  return [r.undo ? 'Undid verification' : 'Verified result', 'result ' + r.id];
+      case 'sq.set':          return ['Set SQ', sq(r.sq)];
+      case 'session.checkin': return ['Checked in', [r.date, r.slot, r.room, r.func, r.sign ? 'SIGN' : ''].filter(Boolean).join(' · ')];
+      case 'session.addve':   return ['Added VE (/addve)', r.call + ' · ' + r.date + ' ' + r.slot];
+      case 'session.removeve': return ['Removed VE from session', r.call + ' · ' + r.date + ' ' + r.slot];
+      case 'exam.assign':     return ['Exam function', [r.call || 'self', r.applicant, r.func, r.room, r.sign ? 'SIGN' : ''].filter(Boolean).join(' · ')];
+      case 'exam.left':       return [r.dir === 'out' ? 'Marked VE left' : 'Marked VE returned', r.call];
+      case 'obs.add':         return ['Added exam note', (r.applicant || '') + ': ' + String(r.text || '').slice(0, 200)];
+      case 'alert.needves':   return ['Sent /needves', [r.date, r.slot].filter(Boolean).join(' ')];
+      case 'calendar.suspend': return ['Pushed next available', r.choice === 'day' ? 'DAY' : r.choice + ' h'];
+      case 'calendar.resume': return ['Cleared next available push', ''];
+      case 'manifest.save':   return [r.originalCall ? 'Edited VE' : 'Added VE to manifest', [v.call, v.name, v.role, v.status, r.pin ? 'PIN changed' : ''].filter(Boolean).join(' · ')];
+      case 'pageout.send':    return ['Sent page-out', [p.date, p.time, 'need ' + p.need, (p.recipients || []).length + ' VEs', (p.channels || []).join('/')].join(' · ')];
+      case 'replacement.create': return ['Created REPLACEMENT exam', r.forName];
+      case 'replacement.cancel': return ['Canceled REPLACEMENT exam', r.id];
+      case 'retest.send':     return [r.noEmail ? 'Copied Retest Fee message' : 'Sent Retest Fee', r.applicant + ' · ' + r.email];
+      case 'retest.resend':   return ['Sent Retest Fee again', r.id];
+      case 'retest.check':    return ['Checked Stripe payments', ''];
+      case 'applicant.full':  return ['Viewed everything on file', r.name || r.bookingId];
+      case 'log':             return [r.what || r.event, r.details || ''];
+      case 'signin':          return ['Signed in', ''];
+    }
+    return [a, ''];
+  }
+  /** Something that happens only on this screen (stopwatch, copying, loading). */
+  function logEvent(event, what, details) {
+    if (!me) return;
+    call('log', { event: event, what: what, details: details || '' }).catch(function () {});
+  }
+
+  /* ------------------------------------------------------------- data layer */
+  var token = store.get(SS, 'vp-token', null) || store.get(LS, 'vp-token', null);
+  var me = null;
+
+  function call(action, data) {
+    if (DEMO) return Promise.resolve().then(function () {
+      var out = demo(action, data || {});
+      if (me && !READ_ONLY[action] && action !== 'me' && action !== 'signin') {
+        var t = auditText(action, data || {}), db = demoDb();
+        (db.audit = db.audit || []).push({ at: new Date().toISOString(), call: me.call, name: me.name, role: me.role,
+          action: action === 'log' ? 'screen.' + (data.event || '') : action, what: t[0], details: t[1] });
+        demoSave(db);
+      }
+      return out;
+    });
+    var body = Object.assign({ action: action, token: token }, data || {});
+    return fetch(API, {
+      method: 'POST',
+      // text/plain keeps this a "simple" request, so Apps Script needs no CORS preflight.
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(body),
+      redirect: 'follow'
+    }).then(function (r) { return r.json(); }).then(function (res) {
+      if (!res || res.ok === false) {
+        var err = new Error((res && res.error) || 'The server did not answer.');
+        err.code = res && res.code;
+        if (err.code === 'auth') signOut('Your sign-in has expired. Please sign in again.');
+        throw err;
+      }
+      return res;
+    });
+  }
+
+  /* ---------------------------------------------- demo backend (no server) */
+  var DEMO_USERS = { 'VE': 'KD0XAD', 'Team Lead': 'KD0XAB', 'Admin': 'KD0XAA' };
+
+  function demoSeed() {
+    var today = centralDate(), y = centralDate(new Date(Date.now() - 86400000));
+    var soon = new Date(Date.now() + 40 * 86400000).toISOString().slice(0, 10);
+    var later = new Date(Date.now() + 500 * 86400000).toISOString().slice(0, 10);
+    var past = new Date(Date.now() - 20 * 86400000).toISOString().slice(0, 10);
+    function ve(call, name, role, status, vecs, exp, tz, n) {
+      return { call: call, name: name, role: role, status: status, vecs: vecs, expires: exp, tz: tz,
+        phone: '(334) 555-01' + String(n).padStart(2, '0'), email: call.toLowerCase() + '@example.org',
+        telegram: '@' + call.toLowerCase(), notes: '', hasPin: status !== 'Candidate', added: past };
+    }
+    var manifest = [
+      ve('KD0XAA', 'Sample Admin', 'Admin', 'Active', ['ARRL', 'W5YI'], later, 'Central', 10),
+      ve('KD0XAB', 'Sample Lead One', 'Team Lead', 'Active', ['ARRL'], later, 'Central', 11),
+      ve('KD0XAC', 'Sample Lead Two', 'Team Lead', 'Active', ['ARRL', 'GLAARG'], soon, 'Eastern', 12),
+      ve('KD0XAD', 'Sample VE Dana', 'VE', 'Active', ['ARRL'], later, 'Central', 13),
+      ve('KD0XAE', 'Sample VE Eli', 'VE', 'Active', ['ARRL'], later, 'Mountain', 14),
+      ve('KD0XAF', 'Sample VE Fran', 'VE', 'Active', ['W5YI'], past, 'Pacific', 15),
+      ve('KD0XAG', 'Sample VE Gus', 'VE', 'Active', ['ARRL'], later, 'Central', 16),
+      ve('KD0XAH', 'Sample VE Hana', 'VE', 'Active', ['ARRL', 'Laurel'], soon, 'Eastern', 17),
+      ve('KD0XAI', 'Sample VE Ian', 'VE', 'Candidate', [], '', 'Central', 18),
+      ve('KD0XAJ', 'Sample VE Jo', 'VE', 'Inactive', ['ARRL'], past, 'Central', 19)
+    ];
+    manifest[5].notes = 'Renewal paperwork sent.';
+    var now = Date.now();
+    /* A day of bookings like the PARC sheet's, then results for the ones whose
+       time has passed, so the board looks like the middle of a real day. */
+    var bk = [
+      [0, 30, 'Avery Sample', ['KT']], [7, 0, 'Blake Sample', ['KT']], [7, 20, 'Casey Sample', ['AG']],
+      [7, 40, 'Drew Sample', ['KT', 'AG']], [10, 15, 'Emery Sample', ['AE']], [12, 0, 'Finley Sample', ['KT']],
+      [12, 30, 'Gray Sample', ['AG']], [17, 0, 'Harper Sample', ['KT']], [17, 20, 'Indy Sample', ['AE']],
+      [17, 45, 'Jules Sample', ['KT']], [18, 15, 'Kai Sample', ['AG']], [19, 0, 'Logan Sample', ['KT']],
+      [19, 30, 'Morgan Sample', ['KT', 'AG', 'AE']], [20, 15, 'Noel Sample', ['AG']], [23, 0, 'Oakley Sample', ['KT']],
+      [23, 30, 'Parker Sample', ['AE']], [1, 10, 'Ada Sample', ['AG']]
+    ];
+    var veRot = ['KD0XAD', 'KD0XAE', 'KD0XAG', 'KD0XAH', 'KD0XAB'], roomRot = ['RM1', 'RM2', 'RM3', 'RM4', 'RM0'];
+    var bookings = [], results = [];
+    bk.forEach(function (b, i) {
+      var at = centralWall(today, b[0], b[1]);
+      var bid = 'demo-' + today + '-' + i;
+      // Some bookings already carry an SQ entered by the Admin or Team Lead.
+      var preset = i % 3 === 0 ? ['ONL', 'HRP', 'REF', 'RPT', 'HS', 'ARRL'][i % 6] : '';
+      var places = [['Opelika', 'AL'], ['Auburn', 'AL'], ['Columbus', 'GA'], ['Tulsa', 'OK'], ['Dayton', 'OH'], ['Mesa', 'AZ'], ['Ames', 'IA']];
+      var pl = places[i % places.length];
+      bookings.push({ id: bid, date: today, start: at.toISOString(), name: b[2], exams: b[3], session: sessionFor(at),
+        callsign: b[3][0] !== 'KT' ? 'KQ4' + String.fromCharCode(65 + i) + 'S' + String.fromCharCode(65 + (i * 3) % 26) : '',
+        frn: '00' + String(31000000 + i * 104729).slice(0, 8), pin: String(100000 + (i * 7919) % 900000),
+        city: pl[0], state: pl[1], phone: '(334) 555-02' + String(i).padStart(2, '0'), email: b[2].split(' ')[0].toLowerCase() + '.applicant@example.org',
+        sq: preset, sqBy: preset ? (i % 2 ? 'KD0XAB (Team Lead)' : 'KD0XAA (Admin)') : '',
+        age: { 10: 14, 13: 17 }[i] || null });
+      var t = at.getTime(), x = EXAMS[b[3][0]];
+      if (t > now) return;
+      var r = { id: uid(), bookingId: bid, scheduled: at.toISOString(), date: today, slot: sessionFor(at),
+        room: roomRot[i % roomRot.length], applicant: b[2], exam: b[3][0], ve: veRot[i % veRot.length],
+        started: new Date(t + 3 * 60000).toISOString(), out: x.out, elapsed: null, score: null,
+        sq: bookings[i].sq || (i === 5 ? '' : i === 7 ? 'OTHER:Club meeting' : ['HS', 'ONL', 'REF'][i % 3]),
+        status: 'In progress', reported: null, verifiedBy: '', verifiedAt: null };
+      if (t + 75 * 60000 < now) {
+        if (i % 5 === 3 && i !== 16) return;           // a no-show: booked, never started
+        r.elapsed = (20 + (i * 7) % 30) * 60 + (i * 13) % 60;
+        r.score = i === 5 ? null : (i % 4 === 1 || i === 16 ? x.pass - 4 : Math.min(x.out, x.pass + 2 + i % 6));
+        if (r.score != null) r.passed = r.score >= x.pass;
+        r.status = i % 2 === 0 && r.score != null ? 'Verified' : 'Reported';
+        r.reported = new Date(new Date(r.started).getTime() + r.elapsed * 1000).toISOString();
+        if (r.status === 'Verified') { r.verifiedBy = 'KD0XAB'; r.verifiedAt = r.reported; }
+      } else if (t + 3 * 60000 > now) return;         // booked, VE not started yet
+      results.push(r);
+    });
+    // The rest of the week: a lighter schedule of bookings on each other day.
+    var wk = new Date(today + 'T12:00:00Z').getUTCDay();
+    var later = [[7, 10, ['KT']], [12, 15, ['AG']], [17, 30, ['KT']], [19, 15, ['AE']], [19, 45, ['KT', 'AG']], [0, 45, ['KT']]];
+    var first = ['Sam', 'Tara', 'Uri', 'Vera', 'Wade', 'Xena', 'Yuri', 'Zoe', 'Abe', 'Bea', 'Cal', 'Dee'];
+    for (var dd = -wk; dd <= 6 - wk; dd++) {
+      if (dd === 0) continue;
+      var day = new Date(new Date(today + 'T12:00:00Z').getTime() + dd * 86400000).toISOString().slice(0, 10);
+      later.forEach(function (x, j) {
+        if ((j + dd + 7) % 3 === 2) return;
+        var at2 = centralWall(day, x[0], x[1]), n = (j * 5 + dd + 21) % first.length;
+        bookings.push({ id: 'demo-' + day + '-' + j, date: day, start: at2.toISOString(), name: first[n] + ' Sample', exams: x[2],
+          session: sessionFor(at2), callsign: '', frn: '00' + String(32000000 + n * 7717 + j), pin: String(300000 + n * 911 + j),
+          city: 'Opelika', state: 'AL', phone: '(334) 555-03' + String(n).padStart(2, '0'), email: first[n].toLowerCase() + '.applicant@example.org',
+          sq: j % 2 ? 'ONL' : '', sqBy: j % 2 ? 'KD0XAA (Admin)' : '', age: j === 4 ? 15 : null });
+      });
+    }
+    [['Quinn Sample', 'AG', 'KD0XAB', 30], ['Riley Sample', 'KT', 'KD0XAD', 33]].forEach(function (a, i) {
+      var at = centralWall(y, 19, i * 30);
+      results.push({ id: uid(), date: y, slot: sessionFor(at), room: 'RM0', applicant: a[0], exam: a[1], ve: a[2],
+        started: at.toISOString(), elapsed: 1900 + i * 300, score: a[3], out: EXAMS[a[1]].out, passed: true,
+        status: 'Verified', reported: at.toISOString(), verifiedBy: 'KD0XAB', verifiedAt: at.toISOString() });
+    });
+    var pageouts = [{
+      id: uid(), sent: new Date(now - 3 * 3600000).toISOString(), by: 'KD0XAA', date: today, time: '19:00',
+      need: 2, urgency: 'Soon', note: '', channels: ['telegram', 'email'], recipients: ['KD0XAB', 'KD0XAC', 'KD0XAD', 'KD0XAE', 'KD0XAG', 'KD0XAH'],
+      responses: { KD0XAE: 'yes', KD0XAG: 'yes', KD0XAH: 'no' }
+    }];
+    // VEs checked in to today's sessions, and who was on each exam.
+    var sessionVes = [], crew = [], obs = [];
+    var funcsRot = ['TIME', 'READ', 'RECD', 'AUTH', 'ZOOM'];
+    var seen = {};
+    results.forEach(function (r) { if (r.date === today) seen[r.slot] = 1; });
+    seen[sessionFor(new Date())] = 1;
+    Object.keys(seen).forEach(function (code, k) {
+      veRot.forEach(function (c, j) {
+        if ((j + k) % 5 === 4) return;
+        sessionVes.push({ date: today, slot: code, call: c, func: funcsRot[j], sign: j === 3 || j === 0, room: j < 2 ? 'RM0' : 'RM' + (j - 1),
+          checkin: new Date(now - (90 - j * 5) * 60000).toISOString(), addedBy: c });
+      });
+    });
+    sessionVes.push({ date: today, slot: sessionFor(new Date()), call: 'KD0XAC', func: 'ADMN', sign: true, room: 'RM0',
+      checkin: new Date(now - 30 * 60000).toISOString(), addedBy: 'KD0XAB' });
+    results.forEach(function (r, k) {
+      if (!r.bookingId) return;
+      crew.push({ key: r.bookingId, call: r.ve, func: 'TIME', room: r.room, events: [] });
+      var other = veRot[(veRot.indexOf(r.ve) + 1) % veRot.length];
+      crew.push({ key: r.bookingId, call: other, func: 'READ', room: r.room,
+        events: k === 2 ? [{ out: new Date(new Date(r.started).getTime() + 9 * 60000).toISOString(), back: new Date(new Date(r.started).getTime() + 14 * 60000).toISOString() }] : [] });
+    });
+    if (results[1]) obs.push({ key: results[1].bookingId, call: results[1].ve, name: 'Sample VE', at: results[1].started,
+      text: 'Applicant asked to adjust the camera; resolved before question 1.' });
+    return { manifest: manifest, results: results, pageouts: pageouts, bookings: bookings, sessionVes: sessionVes, crew: crew, obs: obs,
+      seededFor: today, v: 8 };
+  }
+  function demoDb() {
+    var db = store.get(LS, 'vp-demo-db', null);
+    if (!db || db.seededFor !== centralDate() || db.v !== 8) { db = demoSeed(); store.set(LS, 'vp-demo-db', db); }
+    return db;
+  }
+  function demoSave(db) { store.set(LS, 'vp-demo-db', db); }
+  function demoNeed(role) {
+    if (rank(me.role) < rank(role)) { var e = new Error('Your role cannot do that.'); e.code = 'forbidden'; throw e; }
+  }
+  function sessions90(db, call) {
+    var cut = centralDate(new Date(Date.now() - 90 * 86400000)), seen = {};
+    db.results.forEach(function (r) { if (r.ve === call && r.date >= cut) seen[r.date + r.slot] = 1; });
+    return Object.keys(seen).length;
+  }
+  /** Bookings with what VEs need to see: who has the applicant and how far along. No scores. */
+  function withStatus(bookings, results) {
+    return bookings.map(function (b) {
+      var r = results.filter(function (x) {
+        return x.bookingId ? x.bookingId === b.id : x.date === b.date && normName(x.applicant) === normName(b.name);
+      }).sort(function (a, c) { return a.started < c.started ? 1 : -1; })[0];
+      var o = Object.assign({}, b, r ? { status: r.status === 'In progress' ? 'In progress' : 'Done', ve: r.ve } : { status: 'Waiting' });
+      if (!o.sq && r && r.sq) { o.sq = r.sq; o.sqBy = r.ve; }
+      return o;
+    }).sort(function (a, c) { return a.start < c.start ? -1 : 1; });
+  }
+  function publicContact(v) {
+    return { call: v.call, name: v.name, role: v.role, status: v.status, vecs: v.vecs, tz: v.tz,
+      phone: v.phone, email: v.email, telegram: v.telegram };
+  }
+  function demo(action, d) {
+    var db = demoDb();
+    if (action === 'me' || action === 'signin') {
+      var role = store.get(LS, 'vp-demo-role', 'VE');
+      var u = db.manifest.filter(function (v) { return v.call === DEMO_USERS[role]; })[0];
+      return { ok: true, token: 'demo', user: { call: u.call, name: u.name, role: u.role } };
+    }
+    if (action === 'results.upsert') {
+      var rec = Object.assign({}, d.rec, { ve: me.call });
+      var i = db.results.findIndex(function (r) { return r.id === rec.id; });
+      if (i >= 0) {
+        if (db.results[i].ve !== me.call && rank(me.role) < 1) throw new Error('That result belongs to another VE.');
+        if (db.results[i].status === 'Verified') rec.status = 'Verified';
+        db.results[i] = Object.assign(db.results[i], rec);
+      } else db.results.push(rec);
+      demoSave(db); return { ok: true };
+    }
+    if (action === 'schedule.list') {
+      var lead = rank(me.role) >= 1, from = d.from || d.date, to = d.to || d.date;
+      var list = withStatus(db.bookings.filter(function (b) { return b.date >= from && b.date <= to; }), db.results);
+      (db.repl || []).forEach(function (x) {
+        if (x.status === 'Canceled' || x.date < from || x.date > to) return;
+        if (db.bookings.some(function (b) { return b.replId === x.id; })) return;
+        list.push(replPlaceholder(x));
+      });
+      list.sort(function (a, c) { return a.start < c.start ? -1 : 1; });
+      return { ok: true, bookings: list.map(function (b) {
+        if (!lead) { delete b.phone; delete b.email; }   // applicant contact details: Team Lead and up
+        return b;
+      }) };
+    }
+    var veName = function (c) { var v = db.manifest.filter(function (x) { return x.call === c; })[0]; return v ? v.name : ''; };
+    if (action === 'session.checkin') {
+      var sv = db.sessionVes.filter(function (x) { return x.date === d.date && x.slot === d.slot && x.call === me.call; })[0];
+      if (!sv) { sv = { date: d.date, slot: d.slot, call: me.call, addedBy: me.call, checkin: new Date().toISOString() }; db.sessionVes.push(sv); }
+      sv.func = d.func; sv.room = d.room; sv.sign = !!d.sign; demoSave(db); return { ok: true };
+    }
+    if (action === 'session.roster') {
+      demoNeed('Team Lead');
+      return { ok: true, ves: db.sessionVes.filter(function (x) { return x.date === d.date && x.slot === d.slot; }).map(function (x) {
+        var keys = {};
+        db.bookings.forEach(function (b) { if (b.date === d.date && b.session === d.slot) keys[b.id] = 1; });
+        return Object.assign({ name: veName(x.call), exams: db.crew.filter(function (c) { return c.call === x.call && keys[c.key]; }).length }, x);
+      }) };
+    }
+    if (action === 'session.addve') {
+      demoNeed('Team Lead');
+      if (db.sessionVes.some(function (x) { return x.date === d.date && x.slot === d.slot && x.call === d.call; })) throw new Error(d.call + ' is already in this session.');
+      db.sessionVes.push({ date: d.date, slot: d.slot, call: d.call, func: '', room: '', checkin: new Date().toISOString(), addedBy: me.call });
+      demoSave(db); return { ok: true, unknown: !veName(d.call) };
+    }
+    if (action === 'session.removeve') {
+      demoNeed('Admin');
+      db.sessionVes = db.sessionVes.filter(function (x) { return !(x.date === d.date && x.slot === d.slot && x.call === d.call); });
+      demoSave(db); return { ok: true };
+    }
+    if (action === 'exam.assign') {
+      var who = d.call && d.call !== me.call ? (demoNeed('Team Lead'), d.call) : me.call;
+      var cr = db.crew.filter(function (x) { return x.key === d.key && x.call === who; })[0];
+      if (!cr) { cr = { key: d.key, call: who, events: [] }; db.crew.push(cr); }
+      cr.func = d.func; cr.room = d.room; cr.sign = !!d.sign; demoSave(db); return { ok: true };
+    }
+    if (action === 'exam.crew') {
+      demoNeed('Team Lead');
+      return { ok: true, crew: db.crew.filter(function (x) { return x.key === d.key; }).map(function (x) { return Object.assign({ name: veName(x.call) }, x); }) };
+    }
+    if (action === 'exam.left') {
+      demoNeed('Team Lead');
+      db.crew.forEach(function (x) {
+        if (x.key !== d.key || x.call !== d.call) return;
+        if (d.dir === 'out') x.events.push({ out: new Date().toISOString(), back: null });
+        else if (x.events.length) x.events[x.events.length - 1].back = new Date().toISOString();
+      });
+      demoSave(db); return { ok: true };
+    }
+    if (action === 'obs.add') {
+      db.obs.push({ key: d.key, applicant: d.applicant, call: me.call, name: me.name, at: new Date().toISOString(), text: String(d.text).slice(0, 1000) });
+      demoSave(db); return { ok: true };
+    }
+    if (action === 'obs.list') {
+      return { ok: true, notes: db.obs.filter(function (x) { return x.key === d.key; }) };
+    }
+    if (action === 'alert.needves') {
+      demoNeed('Team Lead');
+      return { ok: true };
+    }
+    if (action === 'log') return { ok: true };
+    if (action === 'activity.list') {
+      demoNeed('Admin');
+      return { ok: true, log: (db.audit || []).filter(function (x) {
+        var dd = centralDate(new Date(x.at)); return (!d.from || dd >= d.from) && (!d.to || dd <= d.to);
+      }).slice().reverse() };
+    }
+    if (action === 'calendar.status') {
+      demoNeed('Admin');
+      return { ok: true, state: db.calendar || {}, log: (db.calLog || []).slice().reverse() };
+    }
+    if (action === 'calendar.suspend') {
+      demoNeed('Admin');
+      var c = String(d.choice);
+      if (c !== 'day' && !(+c >= 1 && +c <= 12)) throw new Error('Choose 1 to 12 hours, or DAY.');
+      var until = pushUntil(c).toISOString();
+      db.calendar = { until: until, choice: c, by: me.call, at: new Date().toISOString() };
+      (db.calLog = db.calLog || []).push({ at: new Date().toISOString(), by: me.call, action: 'Pushed ' + pushLabel(c), until: until });
+      demoSave(db); return { ok: true, until: until };
+    }
+    if (action === 'calendar.resume') {
+      demoNeed('Admin');
+      db.calendar = {};
+      (db.calLog = db.calLog || []).push({ at: new Date().toISOString(), by: me.call, action: 'Cleared', until: '' });
+      demoSave(db); return { ok: true };
+    }
+    if (action === 'replacement.create') {
+      demoNeed('Admin');
+      var nm = String(d.forName || '').trim();
+      if (!nm) throw new Error("Enter the applicant's name.");
+      var taken = (db.repl || []).filter(function (x) { return x.status !== 'Canceled'; }).map(function (x) { return new Date(x.start).getTime(); });
+      var at = replSlot(new Date(), taken), iso = isoCentral(at);
+      var rr = { id: uid(), created: new Date().toISOString(), by: me.call, start: at.toISOString(), session: sessionFor(at), date: centralDate(at),
+        link: replLink('https://calendly.com/parctesting/replacement-exam', iso, nm), forName: nm, status: 'Waiting' };
+      (db.repl = db.repl || []).push(rr); demoSave(db);
+      // Demo only: the applicant signs up through the link a few seconds later.
+      setTimeout(function () {
+        var db2 = demoDb(), x = (db2.repl || []).filter(function (y) { return y.id === rr.id; })[0];
+        if (!x || x.status === 'Canceled') return;
+        db2.bookings.push({ id: 'demo-repl-' + rr.id, replId: rr.id, replacement: true, date: rr.date, start: rr.start, session: rr.session,
+          name: rr.forName, exams: ['KT'], callsign: '', frn: '', pin: '', city: 'Opelika', state: 'AL',
+          phone: '(334) 555-0399', email: 'corrected.email@example.org', sq: '', sqBy: '', age: null });
+        demoSave(db2);
+        if (!$('panel-board').hidden) loadBoard();
+        if (!$('panel-session').hidden) loadSchedule();
+      }, 6000);
+      return { ok: true, replacement: rr };
+    }
+    if (action === 'replacement.list') {
+      demoNeed('Team Lead');
+      return { ok: true, replacements: (db.repl || []).filter(function (x) { return x.date === d.date; }).map(function (x) {
+        var bk = db.bookings.filter(function (b) { return b.replId === x.id; })[0];
+        return Object.assign({}, x, x.status !== 'Canceled' && bk ? { status: 'Booked', bookedName: bk.name } : {});
+      }).reverse() };
+    }
+    if (action === 'replacement.cancel') {
+      demoNeed('Admin');
+      (db.repl || []).forEach(function (x) { if (x.id === d.id) x.status = 'Canceled'; });
+      demoSave(db); return { ok: true };
+    }
+    if (action === 'retest.send' || action === 'retest.resend' || action === 'retest.list' || action === 'retest.check') {
+      demoNeed('Team Lead');
+      db.fees = db.fees || [];
+      if (action === 'retest.send') {
+        var fid = 'retest-' + uid().replace(/[^a-z0-9]/gi, '').slice(0, 12);
+        var fee = { id: fid, created: new Date().toISOString(), by: me.call, applicant: d.applicant, email: d.email, bookingId: d.bookingId || '',
+          resultId: d.resultId || '', exam: d.exam || '', date: d.date || centralDate(), status: 'Sent' };
+        fee.link = feeLink(fee);
+        db.fees.push(fee); demoSave(db);
+        // Demo only: the applicant pays a few seconds later.
+        setTimeout(function () {
+          var db2 = demoDb(), f2 = (db2.fees || []).filter(function (x) { return x.id === fid; })[0]; if (!f2) return;
+          Object.assign(f2, { status: 'Paid', amount: 15, currency: 'usd', method: 'Apple Pay', last4: '5038',
+            paidAt: new Date().toISOString(), paymentIntent: 'pi_demo' + fid.slice(-8) });
+          demoSave(db2);
+          if (!$('panel-board').hidden) loadFees();
+        }, 8000);
+        return { ok: true, fee: fee };
+      }
+      if (action === 'retest.resend') return { ok: true };
+      var date = d.date;
+      return { ok: true, checked: action === 'retest.check' ? new Date().toISOString() : null,
+        fees: db.fees.filter(function (f) { return f.date === date || f.status !== 'Paid'; }).slice().reverse() };
+    }
+    if (action === 'applicant.full') {
+      demoNeed('Admin');
+      var bk = db.bookings.filter(function (b) { return b.id === d.bookingId; })[0] ||
+        db.bookings.filter(function (b) { return normName(b.name) === normName(d.name); })[0];
+      var nm = bk ? bk.name : d.name;
+      var record = bk ? [
+        ['Name', bk.name], ['Start Time', new Date(bk.start).toLocaleString('en-US', { timeZone: CENTRAL })], ['License', bk.exams.join(' + ')],
+        ['Call Sign', bk.callsign], ['FRN', bk.frn], ['PIN', bk.pin], ['Email', bk.email], ['Phone', bk.phone],
+        ['Street Address', '100 Sample St'], ['City', bk.city], ['State', bk.state], ['ZIP', '36801'],
+        ['Date of Birth', bk.age ? (new Date().getFullYear() - bk.age) + '-04-15' : '1980-04-15'],
+        ['How did you hear about us?', bk.sq ? sqText(bk.sq) : ''], ['Accommodations requested', ''],
+        ['Event Type', 'Exam Sessions ' + 'ABCDEF'[bk.id.length % 6]], ['Booked At', new Date(new Date(bk.start).getTime() - 5 * 86400000).toLocaleString('en-US', { timeZone: CENTRAL })],
+        ['Booking ID', bk.id]
+      ] : [];
+      var keys = {};
+      var exams = db.results.filter(function (r) { return (bk && r.bookingId === bk.id) || normName(r.applicant) === normName(nm); });
+      exams.forEach(function (r) { keys[r.bookingId || r.id] = 1; });
+      if (bk) keys[bk.id] = 1;
+      return { ok: true, record: record, exams: exams,
+        crew: db.crew.filter(function (c) { return keys[c.key]; }).map(function (c) { return Object.assign({ name: veName(c.call) }, c); }),
+        notes: db.obs.filter(function (o) { return keys[o.key] || normName(o.applicant) === normName(nm); }) };
+    }
+    if (action === 'sq.set') {
+      demoNeed('Team Lead');
+      if (!sqValid(d.sq)) throw new Error('Choose an SQ.');
+      var by = me.call + ' (' + me.role + ')';
+      db.bookings.forEach(function (b) { if (d.bookingId && b.id === d.bookingId) { b.sq = d.sq; b.sqBy = by; } });
+      db.results.forEach(function (r) { if ((d.resultId && r.id === d.resultId) || (d.bookingId && r.bookingId === d.bookingId)) r.sq = d.sq; });
+      demoSave(db); return { ok: true };
+    }
+    if (action === 'results.list') {
+      demoNeed('Team Lead');
+      return { ok: true, results: db.results.filter(function (r) { return r.date === d.date; }) };
+    }
+    if (action === 'results.verify') {
+      demoNeed('Team Lead');
+      db.results.forEach(function (r) {
+        if (r.id === d.id) {
+          if (d.undo) { r.status = 'Reported'; r.verifiedBy = ''; r.verifiedAt = null; }
+          else { r.status = 'Verified'; r.verifiedBy = me.call; r.verifiedAt = new Date().toISOString(); }
+        }
+      });
+      demoSave(db); return { ok: true };
+    }
+    if (action === 'phonebook.list') {
+      demoNeed('Team Lead');
+      return { ok: true, contacts: db.manifest.map(publicContact) };
+    }
+    if (action === 'manifest.list') {
+      demoNeed('Admin');
+      return { ok: true, manifest: db.manifest.map(function (v) { return Object.assign({}, v, { sessions90: sessions90(db, v.call) }); }) };
+    }
+    if (action === 'manifest.save') {
+      demoNeed('Admin');
+      var v = d.ve, j = db.manifest.findIndex(function (x) { return x.call === (d.originalCall || v.call); });
+      if (!d.originalCall && j >= 0) throw new Error(v.call + ' is already on the manifest.');
+      if (d.originalCall === me.call && v.role !== 'Admin') throw new Error('You cannot remove your own Admin role.');
+      var keep = j >= 0 ? db.manifest[j] : { added: centralDate(), hasPin: false };
+      var next = Object.assign({}, keep, v);
+      if (d.pin) next.hasPin = true;
+      if (j >= 0) db.manifest[j] = next; else db.manifest.push(next);
+      demoSave(db); return { ok: true };
+    }
+    if (action === 'pageout.list') {
+      demoNeed('Admin');
+      return { ok: true, pageouts: db.pageouts.slice().sort(function (a, b) { return b.sent < a.sent ? -1 : 1; }) };
+    }
+    if (action === 'pageout.send') {
+      demoNeed('Admin');
+      var po = Object.assign({ id: uid(), sent: new Date().toISOString(), by: me.call, responses: {} }, d.pageout);
+      db.pageouts.push(po); demoSave(db);
+      // Simulate a couple of VEs answering, so the log shows how replies arrive.
+      setTimeout(function () {
+        var db2 = demoDb(), p = db2.pageouts.filter(function (x) { return x.id === po.id; })[0];
+        if (!p) return;
+        p.recipients.slice(0, 3).forEach(function (c, k) { p.responses[c] = k === 1 ? 'no' : 'yes'; });
+        demoSave(db2);
+        if (!$('panel-pageout').hidden) loadPageouts();
+      }, 5000);
+      return { ok: true, id: po.id, delivered: d.pageout.recipients.length, skipped: [] };
+    }
+    throw new Error('Unknown action: ' + action);
+  }
+
+  /* --------------------------------------------------------- sign in / out */
+  function showSignedIn() {
+    $('vp-signin').hidden = true;
+    $('vp-app').hidden = false;
+    $('vp-signout').hidden = DEMO;
+    var who = $('vp-who');
+    who.hidden = false;
+    var cls = me.role === 'Admin' ? 'vp-role--admin' : me.role === 'Team Lead' ? 'vp-role--lead' : '';
+    who.innerHTML = '<strong>' + esc(me.call) + '</strong> <span class="vp-role ' + cls + '">' + esc(me.role) + '</span>';
+    document.querySelectorAll('[data-demo-role]').forEach(function (b) {
+      b.setAttribute('aria-pressed', String(b.getAttribute('data-demo-role') === me.role));
+    });
+    document.querySelectorAll('.vp-tab').forEach(function (t) {
+      t.hidden = rank(me.role) < rank(t.getAttribute('data-min-role'));
+    });
+    var current = document.querySelector('.vp-tab[aria-selected="true"]');
+    if (!current || current.hidden) selectTab($('tab-session'));
+    else selectTab(current);
+    if (rank(me.role) >= 1) refreshBoardCount();
+    if (rank(me.role) >= 2) { refreshManifestCount(); loadCalendar(); } else { calState = null; renderCalChip(); }
+    renderInfo();
+  }
+  function showSignIn(msg) {
+    $('vp-app').hidden = true;
+    $('vp-who').hidden = true;
+    $('vp-signout').hidden = true;
+    $('vp-signin').hidden = false;
+    say($('vp-signin-status'), msg || '', msg ? 'error' : '');
+    $('vp-call').focus();
+  }
+  function signOut(msg) {
+    token = null; me = null;
+    store.del(SS, 'vp-token'); store.del(LS, 'vp-token');
+    showSignIn(msg);
+  }
+  $('vp-signin-form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var c = $('vp-call').value.trim().toUpperCase(), p = $('vp-pin').value.trim();
+    if (!c || !p) { say($('vp-signin-status'), 'Enter your call sign and PIN.', 'error'); return; }
+    say($('vp-signin-status'), 'Signing in…');
+    call('signin', { call: c, pin: p }).then(function (res) {
+      token = res.token; me = res.user;
+      store.set(SS, 'vp-token', token);
+      if (settings.remember) store.set(LS, 'vp-token', token);
+      $('vp-pin').value = '';
+      showSignedIn();
+    }).catch(function (err) { say($('vp-signin-status'), err.message, 'error'); });
+  });
+  $('vp-signout').addEventListener('click', function () { logEvent('signout', 'Signed out', ''); signOut(); });
+
+  if (DEMO) {
+    $('vp-demo').hidden = false;
+    document.querySelectorAll('[data-demo-role]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        store.set(LS, 'vp-demo-role', b.getAttribute('data-demo-role'));
+        call('me').then(function (res) {
+          me = res.user;
+          var db = demoDb();
+          (db.audit = db.audit || []).push({ at: new Date().toISOString(), call: me.call, name: me.name, role: me.role, action: 'signin', what: 'Signed in', details: 'demo: View as ' + me.role });
+          demoSave(db);
+          showSignedIn();
+        });
+      });
+    });
+    $('vp-demo-reset').addEventListener('click', function () {
+      store.del(LS, 'vp-demo-db');
+      demoDb();
+      refreshActive();
+      if (rank(me.role) >= 1) refreshBoardCount();
+      if (rank(me.role) >= 2) refreshManifestCount();
+    });
+  }
+
+  /* ------------------------------------------------------------------ tabs */
+  var tabs = Array.prototype.slice.call(document.querySelectorAll('.vp-tab'));
+  function selectTab(tab) {
+    tabs.forEach(function (t) {
+      var on = t === tab;
+      t.setAttribute('aria-selected', String(on));
+      t.tabIndex = on ? 0 : -1;
+      $(t.getAttribute('aria-controls')).hidden = !on;
+    });
+    refreshActive();
+  }
+  function refreshActive() {
+    if (!me) return;
+    var id = (document.querySelector('.vp-tab[aria-selected="true"]') || {}).id;
+    if (id === 'tab-session') { loadSchedule(); loadObs(); }
+    if (id === 'tab-board') loadBoard();
+    if (id === 'tab-phonebook') loadPhonebook();
+    if (id === 'tab-manifest') loadManifest();
+    if (id === 'tab-pageout') { loadPageoutForm(); loadPageouts(); }
+    if (id === 'tab-calendar') loadCalendar();
+    if (id === 'tab-activity') loadActivity();
+  }
+  tabs.forEach(function (t) {
+    t.addEventListener('click', function () { selectTab(t); });
+    t.addEventListener('keydown', function (e) {
+      if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+      var vis = tabs.filter(function (x) { return !x.hidden; });
+      var i = vis.indexOf(t) + (e.key === 'ArrowRight' ? 1 : -1);
+      var n = vis[(i + vis.length) % vis.length];
+      selectTab(n); n.focus();
+    });
+  });
+
+  /* ---------------------------------------------------------- theme, clocks */
+  function isDark() {
+    var t = document.documentElement.getAttribute('data-theme');
+    return t ? t === 'dark' : window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches;
+  }
+  function syncThemeBtn() { $('dash-theme').setAttribute('aria-pressed', String(isDark())); }
+  $('dash-theme').addEventListener('click', function () {
+    var t = isDark() ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', t);
+    try { localStorage.setItem('parc-theme', t); } catch (e) {}
+    try { window.dispatchEvent(new CustomEvent('parc-themechange', { detail: t })); } catch (e) {}
+    syncThemeBtn();
+  });
+  syncThemeBtn();
+
+  var fmtCache = {};
+  function fmt(tz, opts) {
+    var k = tz + JSON.stringify(opts);
+    return fmtCache[k] || (fmtCache[k] = new Intl.DateTimeFormat('en-US', Object.assign({ timeZone: tz }, opts)));
+  }
+  var localTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  function tzAbbr(tz, d) {
+    var p = fmt(tz, { timeZoneName: 'short' }).formatToParts(d).filter(function (x) { return x.type === 'timeZoneName'; })[0];
+    return p ? p.value : '';
+  }
+  function tick() {
+    var d = new Date();
+    var hms = function (tz) { return fmt(tz, { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).format(d); };
+    var ymd = function (tz) { return fmt(tz, { year: 'numeric', month: '2-digit', day: '2-digit' }).format(d); };
+    var parcDay = ymd(CENTRAL);
+    $('vp-clock-date').textContent = fmt(CENTRAL, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }).format(d);
+    [['central', CENTRAL], ['local', localTz], ['utc', 'UTC']].forEach(function (c) {
+      var t = $('dash-' + c[0] + '-time');
+      // PARC Time and Zulu are 24-hour. VE Local Time leads with 12-hour, 24-hour under it.
+      if (c[0] === 'local') {
+        t.textContent = fmt(c[1], { hour: 'numeric', minute: '2-digit', second: '2-digit', hour12: true }).format(d);
+        $('dash-local-alt').textContent = hms(c[1]) + ' (24 h)';
+      } else t.textContent = hms(c[1]) + (c[0] === 'utc' ? 'Z' : '');
+      t.setAttribute('datetime', d.toISOString());
+      var zone = $('dash-' + c[0] + '-zone');
+      if (zone) { zone.textContent = tzAbbr(c[1], d); zone.title = c[1]; }
+      // Show a day only where it is not PARC's day, e.g. UTC after 6 PM Central.
+      $('dash-' + c[0] + '-day').textContent = ymd(c[1]) === parcDay ? '' : fmt(c[1], { weekday: 'short', month: 'short', day: 'numeric' }).format(d);
+    });
+    swRender();
+    if (boardHasRunning && !$('panel-board').hidden) renderBoard();
+  }
+
+  /* ------------------------------------------------------ session workspace */
+  var ws = store.get(wsArea(), 'vp-ws', null) || {};
+  ws.sw = ws.sw || { acc: 0, since: null };
+  function saveWs() { store.set(wsArea(), 'vp-ws', ws); }
+
+  var el = {
+    date: $('vp-session-date'), slot: $('vp-session-slot'), myRoom: $('vp-my-room'), myFunc: $('vp-my-func'),
+    examFunc: $('vp-exam-func'), examRoom: $('vp-exam-room'), meta: $('vp-now-meta'),
+    applicant: $('dash-applicant'), score: $('dash-score'), scoreLabel: $('dash-score-label'),
+    swTime: $('dash-sw-time'), swState: $('dash-sw-state'), swToggle: $('dash-sw-toggle'), swReset: $('dash-sw-reset'),
+    status: $('dash-status'), last: $('dash-last'), copyLast: $('dash-copy-last'), notes: $('dash-notes'), sync: $('vp-sync'),
+    sq: $('vp-sq'), sqOther: $('vp-sq-other'), sqFrom: $('vp-sq-from'), age: $('vp-age')
+  };
+  /** Age for the copied result: the number if under 19, otherwise "--". */
+  function ageOut(a) { a = parseInt(a, 10); return a > 0 && a < 19 ? String(a) : '--'; }
+  function sqValue() {
+    if (el.sq.value !== 'OTHER') return el.sq.value;
+    var t = el.sqOther.value.trim();
+    return t ? 'OTHER:' + t : '';
+  }
+  function syncSq() {
+    var other = el.sq.value === 'OTHER';
+    el.sq.classList.toggle('is-needed', !el.sq.value);
+    el.sqOther.hidden = !other;
+    el.sqOther.classList.toggle('is-needed', other && !el.sqOther.value.trim());
+    el.sqFrom.hidden = !ws.sqFrom;
+    el.sqFrom.textContent = ws.sqFrom ? 'Entered by ' + ws.sqFrom + '. Change it if the applicant says otherwise.' : '';
+    if (typeof renderInfo === 'function' && $('vp-info-body')) renderInfo();
+  }
+  function setSq(v, from) {
+    v = String(v || '');
+    ws.sq = v; ws.sqFrom = v ? (from || '') : '';
+    if (v.indexOf('OTHER:') === 0) { el.sq.value = 'OTHER'; el.sqOther.value = v.slice(6); }
+    else { el.sq.value = SQ.some(function (x) { return x[0] === v; }) ? v : ''; el.sqOther.value = ''; }
+    syncSq();
+  }
+  fillSelect(el.slot, SESSIONS.map(function (s) { return [s[0], sessionLabel(s[0])]; }));
+  fillSelect(el.myRoom, ROOM_OPTS);
+  fillSelect(el.examRoom, ROOM_OPTS);
+  fillSelect(el.myFunc, FUNC_OPTS, 'Choose…');
+  fillSelect(el.examFunc, FUNC_OPTS, 'Same as session');
+  el.date.value = ws.date && ws.date >= centralDate(new Date(Date.now() - 86400000)) ? ws.date : centralDate();
+  el.slot.value = ws.date === el.date.value && SESSION_NAME[ws.slot] ? ws.slot : defaultSlot();
+  el.myRoom.value = ROOMS.indexOf(ws.myRoom) >= 0 ? ws.myRoom : 'RM0';
+  el.myFunc.value = FUNC_NAME[ws.myFunc] ? ws.myFunc : '';
+  el.examRoom.value = ROOMS.indexOf(ws.examRoom) >= 0 ? ws.examRoom : el.myRoom.value;
+  el.examFunc.value = FUNC_NAME[ws.examFunc] ? ws.examFunc : '';
+  el.applicant.value = ws.applicant || '';
+  el.age.value = ws.age == null ? '' : ws.age;
+  el.age.addEventListener('input', function () {
+    ws.age = el.age.value === '' ? null : +el.age.value; el.age.removeAttribute('aria-invalid'); saveWs();
+  });
+  el.age.addEventListener('change', function () { if (ws.recId) reportProgress(); });
+  el.score.value = ws.score == null ? '' : ws.score;
+  el.notes.value = ws.notes || '';
+  el.last.value = ws.last || '';
+  el.copyLast.disabled = !ws.last;
+  qsa('input[name="dash-exam"]').forEach(function (r) { r.checked = r.value === (ws.exam || 'KT'); });
+
+  setSq(ws.sq, ws.sqFrom);
+  function onSq() {
+    ws.sq = sqValue(); ws.sqFrom = '';
+    el.sq.removeAttribute('aria-invalid'); el.sqOther.removeAttribute('aria-invalid');
+    syncSq(); saveWs();
+  }
+  el.sq.addEventListener('change', function () {
+    onSq();
+    if (el.sq.value === 'OTHER') el.sqOther.focus();
+    if (ws.recId) reportProgress();
+  });
+  el.sqOther.addEventListener('input', onSq);
+  el.sqOther.addEventListener('change', function () { if (ws.recId) reportProgress(); });
+  function exam() { return (qs('input[name="dash-exam"]:checked') || {}).value || 'KT'; }
+  function syncExam() {
+    var x = EXAMS[exam()];
+    el.scoreLabel.textContent = 'Correct / ' + x.out;
+    el.score.max = x.out;
+    ws.exam = exam(); saveWs();
+  }
+  syncExam();
+
+  ['date', 'slot', 'applicant', 'score', 'notes'].forEach(function (k) {
+    el[k].addEventListener('input', function () {
+      ws[k] = k === 'score' ? (el.score.value === '' ? null : +el.score.value) : el[k].value;
+      if (k === 'score') el.score.removeAttribute('aria-invalid');
+      saveWs();
+    });
+    el[k].addEventListener('change', function () {
+      if ((k === 'applicant' || k === 'date' || k === 'slot') && ws.recId) reportProgress();
+    });
+  });
+  qsa('input[name="dash-exam"]').forEach(function (r) {
+    r.addEventListener('change', function () { syncExam(); if (ws.recId) reportProgress(); });
+  });
+
+  function swElapsed() { return (ws.sw.acc || 0) + (ws.sw.since ? (Date.now() - ws.sw.since) / 1000 : 0); }
+  function swRender() {
+    var running = !!ws.sw.since, e = swElapsed();
+    el.swTime.textContent = fmtDur(e);
+    el.swState.textContent = running ? 'Running' : e > 0 ? 'Paused' : 'Ready';
+    el.swToggle.textContent = running ? 'Pause' : e > 0 ? 'Resume' : 'Start Stopwatch';
+    el.swReset.disabled = running || e === 0;
+  }
+  el.swToggle.addEventListener('click', function () {
+    var was = ws.sw.since ? 'Paused stopwatch' : swElapsed() > 0 ? 'Resumed stopwatch' : 'Started stopwatch';
+    logEvent('stopwatch', was, (el.applicant.value.trim() || 'no name') + ' · ' + exam() + ' · ' + fmtDur(swElapsed()));
+    if (ws.sw.since) { ws.sw.acc = swElapsed(); ws.sw.since = null; }
+    else {
+      ws.sw.since = Date.now();
+      if (!ws.recId) { ws.recId = uid(); ws.started = new Date().toISOString(); }
+      reportProgress();
+      if (!el.applicant.value.trim()) say(el.status, 'Enter the applicant name so the Team Lead can see who is testing.', 'error');
+    }
+    saveWs(); swRender();
+  });
+  el.swReset.addEventListener('click', function () {
+    logEvent('stopwatch', 'Reset stopwatch', (el.applicant.value.trim() || 'no name') + ' · ' + exam() + ' · was ' + fmtDur(swElapsed()));
+    ws.sw = { acc: 0, since: null }; saveWs(); swRender();
+  });
+
+  /* Results waiting to reach the server: kept until it confirms them. */
+  var outbox = store.get(LS, 'vp-outbox', []);
+  function currentRec(status) {
+    var x = EXAMS[exam()], score = el.score.value === '' ? null : +el.score.value;
+    var rec = {
+      id: ws.recId, date: el.date.value, slot: el.slot.value, room: el.examRoom.value, func: myExamFunc(),
+      applicant: el.applicant.value.trim(), exam: exam(), started: ws.started || new Date().toISOString(),
+      elapsed: status === 'In progress' ? null : Math.round(swElapsed()), score: status === 'In progress' ? null : score,
+      out: x.out, status: status, bookingId: ws.bookingId || '', scheduled: ws.scheduled || '', sq: sqValue(),
+      age: el.age.value === '' ? null : +el.age.value
+    };
+    if (rec.score != null) rec.passed = rec.score >= x.pass;
+    if (status === 'Reported') rec.reported = new Date().toISOString();
+    return rec;
+  }
+  function queue(rec) {
+    outbox = outbox.filter(function (r) { return r.id !== rec.id; });
+    outbox.push(rec);
+    store.set(LS, 'vp-outbox', outbox);
+    flush();
+  }
+  var flushing = false;
+  function flush() {
+    if (flushing || !outbox.length || !me) return;
+    flushing = true;
+    say(el.sync, 'Sending to the Team Lead…');
+    var rec = outbox[0];
+    call('results.upsert', { rec: rec }).then(function () {
+      outbox.shift(); store.set(LS, 'vp-outbox', outbox);
+      flushing = false;
+      if (outbox.length) flush();
+      else say(el.sync, rec.status === 'In progress' ? '✓ Team Lead sees: in progress' : '✓ Reported to the Team Lead', 'ok');
+      if (!$('panel-session').hidden) loadSchedule();
+    }).catch(function () {
+      flushing = false;
+      say(el.sync, 'Not reported yet. Retrying…', 'error');
+    });
+  }
+  setInterval(flush, 30000);
+  window.addEventListener('online', flush);
+  function reportProgress() {
+    if (!ws.recId) return;
+    queue(currentRec(ws.reported ? 'Reported' : 'In progress'));
+  }
+
+  $('dash-save').addEventListener('click', function () {
+    var x = EXAMS[exam()], raw = el.score.value.trim(), score = +raw;
+    if (raw === '' || !Number.isInteger(score) || score < 0 || score > x.out) {
+      el.score.setAttribute('aria-invalid', 'true'); el.score.focus();
+      say(el.status, 'Enter the number correct, 0 to ' + x.out + '.', 'error');
+      return;
+    }
+    if (!el.applicant.value.trim()) {
+      el.applicant.setAttribute('aria-invalid', 'true'); el.applicant.focus();
+      say(el.status, 'Enter the applicant name before reporting.', 'error');
+      return;
+    }
+    el.applicant.removeAttribute('aria-invalid');
+    var ageRaw = el.age.value.trim();
+    if (ageRaw !== '' && !(/^\d{1,3}$/.test(ageRaw) && +ageRaw >= 1 && +ageRaw <= 120)) {
+      el.age.setAttribute('aria-invalid', 'true'); el.age.focus();
+      say(el.status, 'Check the age, or leave it blank for an adult.', 'error');
+      return;
+    }
+    if (!sqValid(sqValue())) {
+      var needText = el.sq.value === 'OTHER';
+      (needText ? el.sqOther : el.sq).setAttribute('aria-invalid', 'true');
+      (needText ? el.sqOther : el.sq).focus();
+      say(el.status, needText ? 'Enter where the applicant heard about PARC (SQ Other).' : 'Choose the SQ before saving.', 'error');
+      return;
+    }
+    if (ws.sw.since) { ws.sw.acc = swElapsed(); ws.sw.since = null; }
+    if (!ws.recId) { ws.recId = uid(); ws.started = new Date(Date.now() - swElapsed() * 1000).toISOString(); }
+    var pass = score >= x.pass;
+    // What gets copied and sent: Name | SQ | AGE | Time | Exam | Score
+    var copy = [el.applicant.value.trim(), sqText(sqValue()), ageOut(ageRaw), fmtDur(swElapsed()), exam(), score + '/' + x.out].join(' | ');
+    // The notes keep the full record.
+    var line = utcStamp() + ' | ' + el.applicant.value.trim() + ' | ' + exam() + ' ' + x.name + ' | ' +
+      fmtDur(swElapsed()) + ' | ' + score + '/' + x.out + ' ' + (pass ? 'PASS' : 'NOT PASSED') +
+      ' | SQ ' + sqText(sqValue()) + ' | Age ' + ageOut(ageRaw) + ' | ' + el.slot.value + ' ' + el.examRoom.value + ' | VE ' + me.call + (myExamFunc() ? ' ' + myExamFunc() : '');
+    ws.last = copy; el.last.value = copy; el.copyLast.disabled = false;
+    ws.notes = line + (ws.notes ? '\n' + ws.notes : ''); el.notes.value = ws.notes;
+    ws.reported = true;
+    saveWs(); swRender();
+    queue(currentRec('Reported'));
+    logEvent('copy-result', 'Copied result', copy);
+    copyText(copy).then(function () { say(el.status, 'Saved, reported and copied.', 'ok'); })
+      .catch(function () { say(el.status, 'Saved and reported. Copy the result below by hand.', ''); });
+  });
+  $('dash-new').addEventListener('click', function () {
+    if (ws.sw.since || (ws.recId && !ws.reported)) {
+      ask('Start a new applicant?', '<p>This applicant has not been reported yet. Their row stays on the Team Lead\'s board as in progress.</p>', 'New Applicant')
+        .then(function (ok) { if (ok) newApplicant(); });
+      return;
+    }
+    newApplicant();
+  });
+  function newApplicant() {
+    if (el.applicant.value.trim()) logEvent('new-applicant', 'Cleared for next applicant', el.applicant.value.trim());
+    ws.applicant = ''; ws.score = null; ws.recId = null; ws.started = null; ws.reported = false;
+    ws.bookingId = ''; ws.scheduled = '';
+    setSq('');
+    ws.age = null; el.age.value = '';
+    ws.meta = null; ws.examSign = null; setToggle($('vp-exam-sign'), examSign());
+    renderMeta(); loadObs();
+    ws.sw = { acc: 0, since: null };
+    el.applicant.value = ''; el.score.value = '';
+    saveWs(); swRender(); say(el.status, ''); say(el.sync, 'Reports to the Team Lead');
+    el.applicant.focus();
+  }
+  el.copyLast.addEventListener('click', function () {
+    logEvent('copy-result', 'Copied result', el.last.value);
+    copyText(el.last.value).then(function () { say(el.status, 'Copied.', 'ok'); })
+      .catch(function () { el.last.select(); say(el.status, 'Select the text and copy it by hand.', 'error'); });
+  });
+  $('dash-export').addEventListener('click', function () {
+    download('PARC-exam-log-' + el.date.value + '.txt', el.notes.value || '(no exams saved)');
+  });
+  $('dash-clear-notes').addEventListener('click', function () {
+    var clear = function () { ws.notes = ''; el.notes.value = ''; saveWs(); };
+    if (!el.notes.value) return;
+    ask('Clear My Exam Log?', '<p>Clear every saved exam from the log in this browser? Export it first if it is needed.</p>', 'Clear Log')
+      .then(function (ok) { if (ok) clear(); });
+  });
+
+
+  /* ===================================================== my session strip */
+  var work = $('dash-workspace');
+  function myExamFunc() { return el.examFunc.value || el.myFunc.value || ''; }
+  function examKey() { return ws.bookingId || ws.recId || ''; }
+  function setToggle(btn, on) { btn.setAttribute('aria-pressed', String(!!on)); }
+  function examSign() { return ws.examSign == null ? !!ws.mySign : !!ws.examSign; }
+
+  setToggle($('vp-my-sign'), ws.mySign);
+  setToggle($('vp-exam-sign'), examSign());
+  $('vp-layout').value = ws.layout || '';
+
+  function checkIn(quiet) {
+    var st = $('vp-checkin-status');
+    if (!el.myFunc.value) { if (!quiet) { say(st, 'Choose your function first.', 'error'); el.myFunc.focus(); } return; }
+    say(st, 'Checking in…');
+    call('session.checkin', { date: el.date.value, slot: el.slot.value, room: el.myRoom.value, func: el.myFunc.value, sign: !!ws.mySign }).then(function () {
+      ws.checkedIn = el.date.value + '|' + el.slot.value; saveWs();
+      say(st, '✓ ' + el.slot.value + ' · ' + el.myRoom.value + ' · ' + el.myFunc.value + (ws.mySign ? ' · SIGN' : ''), 'ok');
+      $('vp-checkin').textContent = 'Update';
+    }).catch(function (err) { say(st, err.message, 'error'); });
+  }
+  function checkedIn() { return ws.checkedIn === el.date.value + '|' + el.slot.value; }
+  $('vp-checkin').addEventListener('click', function () { checkIn(false); });
+  [el.myRoom, el.myFunc].forEach(function (s) {
+    s.addEventListener('change', function () {
+      ws.myRoom = el.myRoom.value; ws.myFunc = el.myFunc.value;
+      if (!ws.recId && !ws.bookingId) { el.examRoom.value = el.myRoom.value; ws.examRoom = el.myRoom.value; }
+      saveWs(); applyLayout();
+      if (checkedIn()) checkIn(true);
+    });
+  });
+  $('vp-my-sign').addEventListener('click', function () {
+    ws.mySign = !ws.mySign; saveWs();
+    setToggle($('vp-my-sign'), ws.mySign); setToggle($('vp-exam-sign'), examSign());
+    if (checkedIn()) checkIn(true);
+  });
+  if (checkedIn()) { $('vp-checkin').textContent = 'Update'; say($('vp-checkin-status'), '✓ Checked in', 'ok'); }
+
+  /* The screen follows the VE's function: TIME, READ, or everyone else. */
+  function layoutFor() {
+    var o = $('vp-layout').value;
+    if (o) return o;
+    var f = myExamFunc();
+    return f === 'TIME' ? 'time' : f === 'READ' ? 'read' : 'standard';
+  }
+  function applyLayout() {
+    var l = layoutFor();
+    if (work.getAttribute('data-layout') === l) return;
+    work.setAttribute('data-layout', l);
+    arrange(); jumpPending = true; renderSchedule();
+  }
+  $('vp-layout').addEventListener('change', function () { ws.layout = $('vp-layout').value; saveWs(); applyLayout(); });
+
+  /* Function, room and signing for this one exam. */
+  function assignMe() {
+    if (!examKey()) return;
+    call('exam.assign', { key: examKey(), bookingId: ws.bookingId || '', applicant: el.applicant.value.trim(),
+      date: el.date.value, slot: el.slot.value, func: myExamFunc(), room: el.examRoom.value, sign: examSign() }).catch(function () {});
+  }
+  [el.examFunc, el.examRoom].forEach(function (s) {
+    s.addEventListener('change', function () {
+      ws.examFunc = el.examFunc.value; ws.examRoom = el.examRoom.value; saveWs();
+      applyLayout(); assignMe(); renderInfo();
+      if (ws.recId) reportProgress();
+    });
+  });
+  $('vp-exam-sign').addEventListener('click', function () {
+    ws.examSign = !examSign(); saveWs();
+    setToggle($('vp-exam-sign'), examSign()); assignMe();
+  });
+
+  /* ============================================ the applicant being examined */
+  function renderMeta() {
+    var m = ws.meta || {}, bits = [];
+    if (isYouth(el.age.value || m.age)) bits.push('<span class="vp-youth">YOUTH · ' + esc(el.age.value || m.age) + '</span>');
+    if (m.callsign) bits.push('<strong class="mono">' + esc(m.callsign) + '</strong>');
+    if (m.city || m.state) bits.push(esc([m.city, m.state].filter(Boolean).join(', ')));
+    if (m.start) bits.push('Booked ' + esc(centralClock(m.start)) + ' CT');
+    el.meta.innerHTML = bits.join(' <span aria-hidden="true">·</span> ');
+    renderInfo();
+  }
+  function renderInfo() {
+    var body = $('vp-info-body'), m = ws.meta || {}, name = el.applicant.value.trim();
+    $('vp-info-full').hidden = !(me && rank(me.role) >= 2 && name);
+    $('vp-info-session').textContent = sessionLabel(el.slot.value) + ' · ' + el.examRoom.value;
+    if (!name) {
+      body.innerHTML = '<p class="vp-empty">No applicant loaded. Select <strong>Load</strong> in Session Applicants, or type a walk-in\'s name in Exam Details.</p>';
+      return;
+    }
+    var age = el.age.value || m.age, sq = sqValue();
+    var rows = [
+      ['Call sign', m.callsign ? '<span class="mono">' + esc(m.callsign) + '</span>' : 'None'],
+      ['Location', esc([m.city, m.state].filter(Boolean).join(', ') || '—')],
+      ['Exam', examBadges([exam()]) + ' ' + esc(EXAMS[exam()].name) + (m.exams && m.exams.length > 1 ? ' <span class="dash-tag">booked ' + esc(m.exams.join(', ')) + '</span>' : '')],
+      ['Booked', m.start ? esc(centralClock(m.start)) + ' CT' : 'Walk-in'],
+      ['FRN · PIN', '<span class="mono">' + esc(m.frn || '—') + ' · ' + esc(m.pin || '—') + '</span>'],
+      ['SQ', sq ? esc(sqText(sq)) : '<span class="vp-sqtag is-needed">SQ Needed</span>'],
+      ['Age', '<span class="mono">' + esc(ageOut(age)) + '</span>']
+    ];
+    body.innerHTML = '<p class="vp-info__name">' + esc(name) + (isYouth(age) ? ' <span class="vp-youth">YOUTH · ' + esc(age) + '</span>' : '') + '</p>' +
+      '<dl class="vp-facts">' + rows.map(function (r) { return '<dt>' + r[0] + '</dt><dd>' + r[1] + '</dd>'; }).join('') + '</dl>';
+  }
+  el.age.addEventListener('input', renderMeta);
+  el.applicant.addEventListener('input', renderInfo);
+  el.sq.addEventListener('change', renderInfo);
+  el.sqOther.addEventListener('input', renderInfo);
+  qsa('input[name="dash-exam"]').forEach(function (r) { r.addEventListener('change', renderInfo); });
+
+  /* ------------------------------------------------------------ exam notes */
+  function obsHtml(list) {
+    return list.length ? list.map(function (o) {
+      return '<li><span class="vp-obs__by">' + esc(o.call) + ' · ' + esc(o.name || '') + ' · ' + esc(utcStamp(new Date(o.at))) + '</span>' + esc(o.text) + '</li>';
+    }).join('') : '<li class="vp-empty">No exam notes yet.</li>';
+  }
+  function loadObs() {
+    var key = examKey(), list = $('vp-obs-list');
+    if (!key) { list.innerHTML = ''; $('vp-obs-count').textContent = ''; return; }
+    call('obs.list', { key: key }).then(function (res) {
+      if (key !== examKey()) return;
+      list.innerHTML = obsHtml(res.notes || []);
+      $('vp-obs-count').textContent = (res.notes || []).length || '';
+    }).catch(function () {});
+  }
+  $('vp-obs-add').addEventListener('click', function () {
+    var t = $('vp-obs-text').value.trim(), sync = $('vp-obs-sync');
+    if (!t) { $('vp-obs-text').focus(); return; }
+    if (!el.applicant.value.trim()) { say(sync, 'Load or enter the applicant first.', 'error'); return; }
+    if (!examKey()) { ws.recId = uid(); saveWs(); }
+    say(sync, 'Saving…');
+    call('obs.add', { key: examKey(), bookingId: ws.bookingId || '', applicant: el.applicant.value.trim(), date: el.date.value, slot: el.slot.value, text: t })
+      .then(function () { $('vp-obs-text').value = ''; say(sync, '✓ Saved to the exam record', 'ok'); loadObs(); })
+      .catch(function (err) { say(sync, err.message, 'error'); });
+  });
+
+  /* ======================================== session applicants: day or week */
+  var bookings = [], weekOpen = false, jumpPending = true;
+  var schedWrap = document.querySelector('.vp-roster-wrap');
+  function addDays(ymd, n) {
+    var d = new Date(ymd + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n);
+    return d.toISOString().slice(0, 10);
+  }
+  /** Sunday to Saturday around a day. */
+  function weekOf(ymd) {
+    var dow = new Date(ymd + 'T12:00:00Z').getUTCDay();
+    return [addDays(ymd, -dow), addDays(ymd, 6 - dow)];
+  }
+  function dayLabel(ymd, long) {
+    return new Date(ymd + 'T12:00:00Z').toLocaleDateString('en-US', { timeZone: 'UTC', weekday: long ? 'long' : 'short', month: 'short', day: 'numeric' });
+  }
+  function loadSchedule() {
+    var sync = $('vp-sched-sync');
+    var range = weekOpen ? weekOf(el.date.value) : [el.date.value, el.date.value];
+    $('vp-sched-range').textContent = weekOpen
+      ? 'Week of ' + dayLabel(range[0]) + ' – ' + dayLabel(range[1]) + '. Scroll through every session.'
+      : dayLabel(el.date.value, true) + '. Scroll through every session today.';
+    return call('schedule.list', { from: range[0], to: range[1] }).then(function (res) {
+      bookings = res.bookings || [];
+      // A Team Lead or Admin may enter the SQ after the VE loaded the applicant.
+      if (ws.bookingId && !sqValue()) {
+        var mineB = bookings.filter(function (b) { return b.id === ws.bookingId; })[0];
+        if (mineB && mineB.sq) { setSq(mineB.sq, mineB.sqBy || 'the booking sheet'); saveWs(); renderInfo(); }
+      }
+      renderSchedule();
+      say(sync, 'Updated ' + new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }), 'ok');
+    }).catch(function (err) { say(sync, err.message, 'error'); });
+  }
+  /** soon: within 45 minutes; due: at or past the time and not testing. */
+  function timeState(b) {
+    if (b.status !== 'Waiting' || b.date !== centralDate()) return '';   // only today's waiting applicants count down
+    var diff = new Date(b.start).getTime() - Date.now();
+    return diff <= 0 ? 'due' : diff <= 45 * 60000 ? 'soon' : '';
+  }
+  function renderSchedule() {
+    var hide = $('vp-sched-hide').checked, body = $('vp-sched-list');
+    var cur = el.date.value + '|' + el.slot.value;
+    var rows = bookings.filter(function (b) { return !(hide && b.status === 'Done'); })
+      .sort(function (a, c) { return a.start < c.start ? -1 : 1; });
+    var keepScroll = schedWrap.scrollTop;
+    if (!rows.length) {
+      body.innerHTML = '<tr><td colspan="7"><p class="vp-empty">' + (bookings.length ? 'Every applicant here is finished.' : 'No applicants booked ' + (weekOpen ? 'this week' : 'for ' + esc(dayLabel(el.date.value, true))) + '.') + '</p></td></tr>';
+      return;
+    }
+    var counts = {};
+    rows.forEach(function (b) { var k = b.date + '|' + b.session; counts[k] = (counts[k] || 0) + 1; });
+    var html = '', group = null, day = null, hasCur = false;
+    rows.forEach(function (b) {
+      var k = b.date + '|' + b.session;
+      if (weekOpen && b.date !== day) {
+        day = b.date;
+        html += '<tr class="vp-day"><th colspan="7" scope="rowgroup">' + esc(dayLabel(b.date, true)) + (b.date === centralDate() ? ' · Today' : '') + '</th></tr>';
+      }
+      if (k !== group) {
+        group = k;
+        var isCur = k === cur; if (isCur) hasCur = true;
+        html += '<tr class="vp-group' + (isCur ? ' is-current-session' : '') + '" data-group="' + esc(k) + '"><th colspan="7" scope="rowgroup">' +
+          '<span class="vp-code-tag">' + esc(b.session) + '</span> ' + esc(SESSION_NAME[b.session] || '') +
+          (weekOpen ? '' : '') + ' <span class="vp-group__n">' + counts[k] + ' booked</span>' +
+          (isCur ? ' <span class="vp-curtag">Current session</span>' : '') + '</th></tr>';
+      }
+      var mine = ws.bookingId === b.id, ts = timeState(b);
+      var st = b.status === 'In progress' ? pill((b.ve === (me && me.call) ? 'You' : b.ve) + ' testing', 'progress')
+        : b.status === 'Done' ? pill('Done · ' + b.ve, 'verified')
+        : b.status === 'Pending' ? pill('Waiting for sign-up', 'pending')
+        : (ts === 'due' ? pill('Not testing', 'fail')
+        : '<span class="dash-tag">' + (b.date < centralDate() ? 'No result' : 'Waiting') + '</span>');
+      var btns = b.status === 'Done' || b.status === 'Pending' ? '' : (b.exams.length > 1
+        ? b.exams.map(function (x) { return '<button type="button" class="btn" data-load="' + esc(b.id) + '" data-exam="' + esc(x) + '">' + esc(x) + '</button>'; }).join(' ')
+        : '<button type="button" class="btn" data-load="' + esc(b.id) + '">' + (mine ? 'Loaded' : 'Load') + '</button>');
+      var where = [b.city, b.state].filter(Boolean).join(', ');
+      html += '<tr class="' + (mine ? 'is-current' : '') + (b.status === 'Done' ? ' is-done' : '') + (k === cur ? ' in-current' : '') + '">' +
+        '<td data-label="Time"><span class="vp-time' + (ts ? ' vp-time--' + ts : '') + '">' + esc(centralClock(b.start)) + '</span></td>' +
+        '<td data-label="Applicant"><span class="vp-name">' + esc(b.name) + '</span> ' + (isYouth(b.age) ? '<span class="vp-youth">YOUTH</span>' : '') +
+          (b.replacement ? ' <span class="vp-repltag">REPLACEMENT</span>' : '') +
+          (b.status === 'In progress' ? ' <span class="vp-mini-status">' + esc(b.ve === (me && me.call) ? 'you' : b.ve) + '</span>' : '') +
+          '<span class="vp-sub">' + [b.callsign ? '<span class="mono">' + esc(b.callsign) + '</span>' : 'No call sign', esc(where)].filter(Boolean).join(' · ') + '</span></td>' +
+        '<td data-label="Exam">' + (b.exams.length ? examBadges(b.exams) : '<span class="dash-tag">—</span>') + '</td>' +
+        '<td data-label="FRN · PIN" class="mono vp-col-x">' + esc(b.frn || '—') + '<span class="vp-sub">PIN ' + esc(b.pin || '—') + '</span></td>' +
+        '<td data-label="SQ · Age" class="vp-col-x">' + (b.sq ? esc(sqText(b.sq)) : '<span class="vp-sqtag is-needed">SQ Needed</span>') +
+          '<span class="vp-sub mono">Age ' + esc(ageOut(b.age)) + '</span></td>' +
+        '<td data-label="Status" class="vp-col-s">' + st + '</td>' +
+        '<td class="actions">' + btns + '</td></tr>';
+    });
+    body.innerHTML = html;
+    $('vp-sched-now').disabled = !hasCur;
+    if (jumpPending) { jumpPending = false; jumpToCurrent(); }
+    else schedWrap.scrollTop = keepScroll;
+  }
+  /** Scroll the list so the current session's heading sits at the top. */
+  function jumpToCurrent() {
+    var h = schedWrap.querySelector('.is-current-session');
+    var head = schedWrap.querySelector('thead'), hh = head ? head.offsetHeight : 0;
+    if (!h) { schedWrap.scrollTop = 0; return; }
+    // Late in the day there may not be enough rows below to bring the heading
+    // to the top, so pad the end of the list just enough.
+    var end = $('vp-sched-end');
+    if (!end) {
+      end = document.createElement('tr'); end.id = 'vp-sched-end'; end.className = 'vp-end';
+      end.innerHTML = '<td colspan="7">End of ' + (weekOpen ? 'week' : 'day') + '</td>';
+      $('vp-sched-list').appendChild(end);
+    }
+    end.firstChild.style.height = '';
+    var need = (h.offsetTop - hh) + schedWrap.clientHeight - schedWrap.scrollHeight;
+    if (need > 0) end.firstChild.style.height = (end.offsetHeight + need) + 'px';
+    schedWrap.scrollTop = h.offsetTop - hh;
+  }
+  $('vp-sched-now').addEventListener('click', function () {
+    if (!$('vp-sched-list').querySelector('.is-current-session')) return;
+    jumpToCurrent();
+  });
+  $('vp-sched-week').addEventListener('click', function (e) {
+    weekOpen = !weekOpen;
+    setToggle(e.currentTarget, weekOpen);
+    e.currentTarget.textContent = weekOpen ? 'Lock to today' : 'Unlock week';
+    jumpPending = true; loadSchedule();
+  });
+  function loadBooking(b, examCode) {
+    newApplicant();
+    ws.bookingId = b.id; ws.scheduled = b.start;
+    ws.applicant = b.name; el.applicant.value = b.name;
+    ws.date = b.date; el.date.value = b.date;
+    ws.slot = b.session; el.slot.value = b.session;
+    ws.meta = { callsign: b.callsign, city: b.city, state: b.state, exams: b.exams, start: b.start, age: b.age, frn: b.frn, pin: b.pin };
+    setSq(b.sq || '', b.sq ? (b.sqBy || 'the booking sheet') : '');
+    ws.age = b.age > 0 && b.age < 19 ? b.age : null; el.age.value = ws.age == null ? '' : ws.age;
+    var x = examCode || b.exams[0];
+    qsa('input[name="dash-exam"]').forEach(function (r) { r.checked = r.value === x; });
+    el.examRoom.value = el.myRoom.value; ws.examRoom = el.myRoom.value;
+    syncExam(); saveWs(); renderMeta(); renderSchedule(); loadObs(); assignMe(); applyLayout();
+    logEvent('load', 'Loaded applicant', b.name + ' · ' + x + ' · ' + sessionLabel(b.session) + ' ' + centralClock(b.start));
+    say(el.status, 'Loaded ' + b.name + ', ' + x + ' ' + EXAMS[x].name + ', ' + sessionLabel(b.session) + '.' +
+      (b.exams.length > 1 ? ' Booked for ' + b.exams.join(', ') + ': save each element as its own exam.' : ''), 'ok');
+  }
+  $('vp-sched-list').addEventListener('click', function (e) {
+    var btn = e.target.closest('[data-load]'); if (!btn) return;
+    var b = bookings.filter(function (x) { return x.id === btn.getAttribute('data-load'); })[0]; if (!b) return;
+    var examCode = btn.getAttribute('data-exam');
+    var checks = [];
+    if (ws.sw.since || (ws.recId && !ws.reported)) checks.push('<p>' + esc(el.applicant.value || 'The current applicant') + ' has not been reported yet.</p>');
+    if (b.status === 'In progress' && b.ve !== me.call) checks.push('<p>' + esc(b.ve) + ' already has ' + esc(b.name) + ' in progress.</p>');
+    if (b.date !== centralDate()) checks.push('<p>' + esc(b.name) + ' is booked for ' + esc(dayLabel(b.date, true)) + ', not today.</p>');
+    if (!checks.length) { loadBooking(b, examCode); return; }
+    ask('Load ' + b.name + '?', checks.join(''), 'Load Applicant').then(function (ok) { if (ok) loadBooking(b, examCode); });
+  });
+  $('vp-sched-hide').addEventListener('change', renderSchedule);
+  $('vp-sched-refresh').addEventListener('click', loadSchedule);
+  el.date.addEventListener('change', function () { jumpPending = true; loadSchedule(); });
+  el.slot.addEventListener('change', function () { jumpPending = true; renderSchedule(); renderInfo(); });
+  setInterval(function () { if (me && !$('panel-session').hidden) loadSchedule(); }, 60000);
+  // Time colours move on their own between refreshes.
+  setInterval(function () { if (me && !$('panel-session').hidden && bookings.length) renderSchedule(); }, 15000);
+
+  /* ================================================================ links */
+  var zoomA = $('dash-zoom');
+  if (settings.zoom) zoomA.href = settings.zoom;
+  $('dash-telegram').addEventListener('click', function () {
+    var u = (settings.telegram || '').replace(/^@/, '');
+    if (u) window.open('https://t.me/' + encodeURIComponent(u), '_blank', 'noopener');
+    else openSettings();
+  });
+  $('dash-copy-next').addEventListener('click', function (e) {
+    var b = e.currentTarget;
+    logEvent('copy-next', 'Copied next-steps link', '');
+    copyText(main.getAttribute('data-next-steps')).then(function () {
+      b.textContent = 'Copied'; setTimeout(function () { b.textContent = 'Copy Next-Steps Link'; }, 1500);
+    });
+  });
+
+  /* ======================================================== reader script */
+  var frame = $('dash-reader-frame'), readerName = $('dash-reader-name'), readerTab = $('dash-reader-tab');
+  function openReader(href, name, quiet) {
+    if (!quiet) logEvent('script', 'Opened script', name);
+    if (main.hasAttribute('data-preview')) {
+      // Standalone preview outside parcradio.net: the scripts are not available here.
+      frame.removeAttribute('src');
+      frame.srcdoc = '<p style="font:16px system-ui;padding:2rem;color:#565E66">The <strong>' + esc(name) +
+        '</strong> reader script (' + esc(href) + ') loads here on parcradio.net.</p>';
+    } else frame.src = href;
+    frame.title = 'Reader script: ' + name;
+    readerName.textContent = name; readerTab.href = href;
+    qsa('input[name="vp-script"]').forEach(function (r) { r.checked = r.value === href; });
+    store.set(LS, 'vp-reader', { href: href, name: name });
+  }
+  qsa('input[name="vp-script"]').forEach(function (r) {
+    r.addEventListener('change', function () { if (r.checked) openReader(r.value, r.getAttribute('data-name')); });
+  });
+  $('dash-reader-more').addEventListener('change', function (e) {
+    var s = e.target; if (!s.value) return;
+    openReader(s.value, s.options[s.selectedIndex].text); s.value = '';
+  });
+  document.querySelectorAll('a[data-reader-link]').forEach(function (a) {
+    a.addEventListener('click', function (e) {
+      e.preventDefault(); selectTab($('tab-session'));
+      openReader(a.getAttribute('href'), a.textContent.trim());
+      frame.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  });
+  $('dash-reader-focus').addEventListener('click', function (e) {
+    var on = work.classList.toggle('is-reader-focus');
+    e.currentTarget.setAttribute('aria-pressed', String(on));
+    e.currentTarget.textContent = on ? 'Restore' : 'Expand';
+  });
+  var savedReader = store.get(LS, 'vp-reader', null);
+  if (savedReader) openReader(savedReader.href, savedReader.name, true);
+
+  /* ============================================ panels: rearrange, pop out */
+  // Each layout has four places (s1-s4). A VE can drag panels between them,
+  // or press ⇄; the arrangement is kept per layout in this browser.
+  var PANELS = {
+    info:   { el: qs('.vp-info'),    title: 'Applicant' },
+    timer:  { el: $('dash-session'), title: 'Exam Details' },
+    list:   { el: $('vp-schedule'),  title: 'Session Applicants' },
+    reader: { el: qs('.vp-work > .dash-reader'), title: 'Reader Script' }
+  };
+  var LAYOUTS = {
+    standard: { size: { s1: 'narrow', s2: 'wide', s3: 'narrow', s4: 'wide' },   order: { info: 's1', list: 's2', timer: 's3', reader: 's4' } },
+    time:     { size: { s1: 'narrow', s2: 'tall', s3: 'narrow', s4: 'narrow' }, order: { timer: 's1', reader: 's2', list: 's3', info: 's4' } },
+    read:     { size: { s1: 'narrow', s2: 'tall', s3: 'narrow', s4: 'narrow' }, order: { info: 's1', reader: 's2', list: 's3', timer: 's4' } }
+  };
+  var SLOTS = ['s1', 's2', 's3', 's4'];
+  var popped = {};
+  function currentOrder() {
+    var l = work.getAttribute('data-layout'), saved = (ws.order || {})[l];
+    var o = Object.assign({}, LAYOUTS[l].order);
+    if (saved && SLOTS.every(function (sl) { return Object.keys(saved).some(function (k) { return saved[k] === sl; }); })) o = Object.assign(o, saved);
+    return o;
+  }
+  function arrange() {
+    var l = work.getAttribute('data-layout'), o = currentOrder();
+    Object.keys(PANELS).forEach(function (k) {
+      var target = popped[k] ? popped[k].holder : PANELS[k].el;
+      target.style.gridArea = o[k];
+      target.setAttribute('data-size', LAYOUTS[l].size[o[k]]);
+      PANELS[k].el.setAttribute('data-size', LAYOUTS[l].size[o[k]]);
+    });
+  }
+  function swapPanels(a, b) {
+    if (!a || !b || a === b) return;
+    var l = work.getAttribute('data-layout'), o = currentOrder(), t = o[a];
+    o[a] = o[b]; o[b] = t;
+    ws.order = ws.order || {}; ws.order[l] = o; saveWs();
+    arrange(); jumpPending = true; renderSchedule();
+  }
+  function nextPanel(k) {
+    var o = currentOrder(), at = SLOTS.indexOf(o[k]), want = SLOTS[(at + 1) % SLOTS.length];
+    return Object.keys(o).filter(function (x) { return o[x] === want; })[0];
+  }
+  $('vp-arrange-reset').addEventListener('click', function () {
+    if (ws.order) delete ws.order[work.getAttribute('data-layout')];
+    saveWs(); arrange(); jumpPending = true; renderSchedule();
+  });
+
+  // Controls on each panel's heading: ⠿ drag, ⇄ move along, ⧉ pop out.
+  Object.keys(PANELS).forEach(function (k) {
+    var p = PANELS[k], head = p.el.querySelector('.dash-card__head');
+    p.el.setAttribute('data-panel', k);
+    var box = document.createElement('span');
+    box.className = 'vp-mod';
+    box.innerHTML =
+      // A span, not a button: some browsers will not start a drag from a button.
+      '<span class="vp-mod__btn vp-mod__grip" draggable="true" title="Drag onto another panel to swap" aria-hidden="true">⠿</span>' +
+      '<button type="button" class="vp-mod__btn" data-mod="move" title="Move to the next place" aria-label="Move ' + p.title + ' to the next place">⇄</button>' +
+      '<button type="button" class="vp-mod__btn" data-mod="pop" title="Pop out into its own window" aria-label="Pop ' + p.title + ' out into its own window">⧉</button>';
+    head.appendChild(box);
+    box.addEventListener('click', function (e) {
+      var b = e.target.closest('[data-mod]'); if (!b) return;
+      if (b.getAttribute('data-mod') === 'move') swapPanels(k, nextPanel(k));
+      else if (popped[k]) bringBack(k); else popOut(k);
+    });
+    box.querySelector('.vp-mod__grip').addEventListener('dragstart', function (e) {
+      e.dataTransfer.setData('text/plain', 'vp-panel:' + k);
+      e.dataTransfer.effectAllowed = 'move';
+      work.classList.add('is-dragging');
+    });
+    box.querySelector('.vp-mod__grip').addEventListener('dragend', function () {
+      work.classList.remove('is-dragging');
+      qsa('.vp-blk.is-drop').forEach(function (x) { x.classList.remove('is-drop'); });
+    });
+  });
+  work.addEventListener('dragover', function (e) {
+    var t = e.target.closest('.vp-blk[data-panel]'); if (!t) return;
+    e.preventDefault();
+    qsa('.vp-blk.is-drop').forEach(function (x) { if (x !== t) x.classList.remove('is-drop'); });
+    t.classList.add('is-drop');
+  });
+  work.addEventListener('drop', function (e) {
+    var t = e.target.closest('.vp-blk[data-panel]'); if (!t) return;
+    e.preventDefault();
+    var m = /^vp-panel:(\w+)$/.exec(e.dataTransfer.getData('text/plain') || '');
+    t.classList.remove('is-drop'); work.classList.remove('is-dragging');
+    if (m) swapPanels(m[1], t.getAttribute('data-panel'));
+  });
+
+  // Pop out: Picture-in-Picture (stays on top) where the browser has it,
+  // otherwise a small window. The panel itself moves, so it keeps working.
+  function popOut(k) {
+    var p = PANELS[k];
+    var opening = window.documentPictureInPicture
+      ? window.documentPictureInPicture.requestWindow({ width: k === 'reader' ? 760 : 460, height: 720 }).catch(function () { return null; })
+      : Promise.resolve(window.open('', 'vp-' + k, 'popup,width=' + (k === 'reader' ? 800 : 500) + ',height=760'));
+    opening.then(function (w) {
+      if (!w) { say(el.status, 'The browser blocked the pop-out window. Allow pop-ups for this site and try again.', 'error'); return; }
+      var d = w.document;
+      d.title = p.title + ' · PARC VE Portal';
+      Array.prototype.forEach.call(document.querySelectorAll('link[rel="stylesheet"], style'), function (n) {
+        if (n.tagName === 'LINK') { var l = d.createElement('link'); l.rel = 'stylesheet'; l.href = n.href; d.head.appendChild(l); }
+        else d.head.appendChild(n.cloneNode(true));
+      });
+      ['data-theme', 'data-dash-size'].forEach(function (a) {
+        var v = document.documentElement.getAttribute(a); if (v) d.documentElement.setAttribute(a, v);
+      });
+      d.body.className = 'dash-body';
+      var m = d.createElement('main'); m.className = 'dash vp-popped'; d.body.appendChild(m);
+      var holder = document.createElement('div');
+      holder.className = 'dash-card vp-blk vp-holder';
+      holder.innerHTML = '<p><strong>' + esc(p.title) + '</strong> is in its own window.</p><button type="button" class="btn">Bring it back</button>';
+      holder.querySelector('button').addEventListener('click', function () { bringBack(k); });
+      p.el.parentNode.insertBefore(holder, p.el);
+      m.appendChild(p.el);
+      popped[k] = { win: w, holder: holder };
+      popWins.push(w);
+      p.el.querySelector('[data-mod="pop"]').textContent = '⤓';
+      p.el.querySelector('[data-mod="pop"]').setAttribute('aria-label', 'Bring ' + p.title + ' back into the portal');
+      w.addEventListener('pagehide', function () { bringBack(k); });
+      arrange();
+    });
+  }
+  function bringBack(k) {
+    var p = PANELS[k], pp = popped[k]; if (!pp) return;
+    delete popped[k];
+    popWins = popWins.filter(function (w) { return w !== pp.win; });
+    pp.holder.parentNode.insertBefore(p.el, pp.holder);
+    pp.holder.remove();
+    var b = p.el.querySelector('[data-mod="pop"]');
+    b.textContent = '⧉'; b.setAttribute('aria-label', 'Pop ' + p.title + ' out into its own window');
+    try { pp.win.close(); } catch (e) {}
+    arrange();
+    if (k === 'reader' && savedReaderNow()) openReader(savedReaderNow().href, savedReaderNow().name, true);
+  }
+  function savedReaderNow() { return store.get(LS, 'vp-reader', null); }
+  window.addEventListener('pagehide', function () { Object.keys(popped).forEach(function (k) { try { popped[k].win.close(); } catch (e) {} }); });
+
+  work.setAttribute('data-layout', layoutFor());
+  arrange();
+  renderMeta();
+
+  /* --------------------------------------------------------------- dialogs */
+  var setDlg = $('dash-settings');
+  function openSettings() {
+    $('dash-telegram-user').value = settings.telegram || '';
+    $('dash-zoom-url').value = settings.zoom || zoomA.href;
+    $('dash-text-size').value = settings.size || 'normal';
+    $('dash-remember').checked = !!settings.remember;
+    setDlg.showModal();
+  }
+  $('dash-open-settings').addEventListener('click', openSettings);
+  $('dash-settings-cancel').addEventListener('click', function () { setDlg.close(); });
+  $('dash-settings-form').addEventListener('submit', function () {
+    var wasRemember = settings.remember;
+    settings.telegram = $('dash-telegram-user').value.trim();
+    settings.zoom = $('dash-zoom-url').value.trim();
+    settings.size = $('dash-text-size').value;
+    settings.remember = $('dash-remember').checked;
+    store.set(LS, 'vp-settings', settings);
+    if (settings.zoom) zoomA.href = settings.zoom;
+    document.documentElement.setAttribute('data-dash-size', settings.size);
+    if (wasRemember !== settings.remember) {
+      store.del(wasRemember ? LS : SS, 'vp-ws'); saveWs();
+      if (!settings.remember) store.del(LS, 'vp-token');
+    }
+  });
+  $('dash-erase').addEventListener('click', function () {
+    setDlg.close();
+    ask('Erase saved data?', '<p>Erase this portal\'s exam log, the exam in progress and your settings from this browser?</p>', 'Erase').then(function (ok) {
+      if (!ok) return;
+      ['vp-ws', 'vp-settings', 'vp-reader', 'vp-outbox'].forEach(function (k) { store.del(LS, k); store.del(SS, k); });
+      location.reload();
+    });
+  });
+  document.documentElement.setAttribute('data-dash-size', settings.size || 'normal');
+  $('dash-open-help').addEventListener('click', function () { $('dash-help').showModal(); });
+  $('dash-help-close').addEventListener('click', function () { $('dash-help').close(); });
+
+  var cDlg = $('vp-confirm'), cOk = $('vp-confirm-ok'), cCancel = $('vp-confirm-cancel'), cResolve = null;
+  function ask(title, html, okLabel, infoOnly) {
+    $('vp-confirm-h').textContent = title;
+    $('vp-confirm-body').innerHTML = html;
+    cOk.textContent = okLabel || 'Confirm';
+    cCancel.hidden = !!infoOnly;
+    cDlg.showModal();
+    return new Promise(function (res) { cResolve = res; });
+  }
+  cOk.addEventListener('click', function () { cDlg.close(); if (cResolve) cResolve(true); cResolve = null; });
+  cCancel.addEventListener('click', function () { cDlg.close(); if (cResolve) cResolve(false); cResolve = null; });
+  cDlg.addEventListener('cancel', function () { if (cResolve) cResolve(false); cResolve = null; });
+
+  /* ======================================================= TEAM LEAD: board */
+  var board = [], boardHasRunning = false, boardBookings = {};
+  fillSelect($('vp-board-slot'), SESSIONS.map(function (s) { return [s[0], sessionLabel(s[0])]; }), 'All sessions');
+  $('vp-board-date').value = centralDate();
+  $('vp-board-slot').value = defaultSlot();
+
+  function runningSec(r) { return (Date.now() - new Date(r.started).getTime()) / 1000; }
+  function flags(r) {
+    var f = [];
+    if (r.status === 'In progress' && runningSec(r) > OVERTIME_MIN * 60) f.push('Over ' + OVERTIME_MIN + ' min');
+    if ((r.status === 'Reported' || r.status === 'Verified') && r.score == null) f.push('No score');
+    if ((r.status === 'Reported' || r.status === 'Verified') && !sqValid(r.sq)) f.push('No SQ');
+    if (r.status === 'Scheduled' && Date.now() - new Date(r.scheduled).getTime() > 15 * 60000) f.push('Not started');
+    if (!r.applicant) f.push('No name');
+    return f;
+  }
+  function pill(text, kind) { return '<span class="vp-pill vp-pill--' + kind + '">' + esc(text) + '</span>'; }
+
+  function loadBoard() {
+    var sync = $('vp-board-sync');
+    say(sync, 'Loading…');
+    var date = $('vp-board-date').value;
+    return Promise.all([call('results.list', { date: date }), call('schedule.list', { date: date })]).then(function (both) {
+      board = both[0].results || [];
+      var byId = boardBookings = {};
+      (both[1].bookings || []).forEach(function (b) { byId[b.id] = b; });
+      board.forEach(function (r) {
+        var bk = r.bookingId && byId[r.bookingId]; if (!bk) return;
+        if (!r.sq) r.sq = bk.sq || '';
+        if (r.age == null && bk.age) r.age = bk.age;
+      });
+      // Booked applicants nobody has started yet join the board as Scheduled.
+      (both[1].bookings || []).forEach(function (b) {
+        if (b.status !== 'Waiting' && b.status !== 'Pending') return;
+        board.push({ id: 'booking:' + b.id, bookingOnly: true, applicant: b.name, exam: b.exams[0], exams: b.exams,
+          slot: b.session, scheduled: b.start, date: b.date, ve: '', room: '', status: 'Scheduled', score: null, elapsed: null,
+          bookingId: b.status === 'Pending' ? '' : b.id, sq: b.sq || '', age: b.age || null, replacement: !!b.replacement, pending: b.status === 'Pending' });
+      });
+      var ves = {};
+      board.forEach(function (r) { if (r.ve) ves[r.ve] = 1; });
+      var sel = $('vp-board-ve'), keep = sel.value;
+      fillSelect(sel, Object.keys(ves).sort(), 'All VEs'); sel.value = keep;
+      renderBoard();
+      loadRoster();
+      loadRepl();
+      loadFees();
+      say(sync, 'Updated ' + new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' }), 'ok');
+    }).catch(function (err) { say(sync, err.message, 'error'); });
+  }
+  function boardRows() {
+    var slot = $('vp-board-slot').value, ve = $('vp-board-ve').value, st = $('vp-board-status').value;
+    return board.filter(function (r) {
+      if (slot && r.slot !== slot) return false;
+      if (ve && r.ve !== ve) return false;
+      if (st === 'needs') return flags(r).length > 0;
+      if (st && r.status !== st) return false;
+      return true;
+    }).sort(function (a, b) {
+      var order = { 'In progress': 0, 'Scheduled': 1, 'Reported': 2, 'Verified': 3 };
+      if (a.status === 'Scheduled' && b.status === 'Scheduled') return a.scheduled < b.scheduled ? -1 : 1;
+      return (order[a.status] - order[b.status]) || (a.started < b.started ? 1 : -1);
+    });
+  }
+  function renderBoard() {
+    var rows = boardRows();
+    var slot = $('vp-board-slot').value;
+    var all = board.filter(function (r) { return !slot || r.slot === slot; });
+    var n = function (fn) { return all.filter(fn).length; };
+    var done = all.filter(function (r) { return r.elapsed != null && r.status !== 'In progress'; });
+    var avg = done.length ? done.reduce(function (s, r) { return s + r.elapsed; }, 0) / done.length : 0;
+    var needs = n(function (r) { return flags(r).length; });
+    var tile = function (label, value, mod) {
+      return '<div class="vp-tile' + (mod ? ' vp-tile--' + mod : '') + '"><p class="vp-tile__label">' + label + '</p><p class="vp-tile__value">' + value + '</p></div>';
+    };
+    $('vp-board-tiles').innerHTML =
+      tile('Booked', all.filter(function (r) { return r.bookingOnly || r.bookingId; }).length) +
+      tile('Not started', n(function (r) { return r.status === 'Scheduled' && flags(r).length; }), n(function (r) { return r.status === 'Scheduled' && flags(r).length; }) ? 'alert' : '') +
+      tile('In progress', n(function (r) { return r.status === 'In progress'; })) +
+      tile('Awaiting verify', n(function (r) { return r.status === 'Reported'; }), n(function (r) { return r.status === 'Reported'; }) ? 'alert' : '') +
+      tile('Verified', n(function (r) { return r.status === 'Verified'; }), 'ok') +
+      tile('Passed', n(function (r) { return r.passed === true; })) +
+      tile('Not passed', n(function (r) { return r.passed === false; })) +
+      tile('Average time', done.length ? fmtDur(avg) : '—') +
+      tile('Needs attention', needs, needs ? 'alert' : '');
+    $('vp-board-count').textContent = needs || '';
+
+    boardHasRunning = false;
+    var body = $('vp-board-body');
+    if (!rows.length) {
+      body.innerHTML = '<tr><td colspan="10"><p class="vp-empty">No applicants booked or reported for this session.</p></td></tr>';
+      return;
+    }
+    body.innerHTML = rows.map(function (r) {
+      var x = EXAMS[r.exam] || { name: r.exam };
+      var f = flags(r);
+      var time;
+      if (r.status === 'In progress') { boardHasRunning = true; time = fmtDur(runningSec(r)) + ' <span class="dash-tag">running</span>'; }
+      else time = r.elapsed == null ? '—' : fmtDur(r.elapsed);
+      var result = r.passed === true ? pill('Pass', 'pass') : r.passed === false ? pill('Not passed', 'fail') + ' ' + feeChip(feeOf(r)) : '—';
+      var status = r.status === 'Verified' ? pill('Verified', 'verified')
+        : r.status === 'Reported' ? pill('Reported', 'reported')
+        : r.pending ? pill('Waiting for sign-up', 'pending')
+        : r.status === 'Scheduled' ? pill('Scheduled', 'inactive') : pill('In progress', 'progress');
+      if (r.status === 'Scheduled') time = '—';
+      var verifiedTitle = r.verifiedBy ? ' title="Verified by ' + esc(r.verifiedBy) + ' ' + esc(localWhen(r.verifiedAt)) + '"' : '';
+      var crewBtn = '<button type="button" class="btn" data-crew="' + esc(r.id) + '">Crew</button> ';
+      var fee = feeOf(r);
+      if (r.passed === false && !fee) crewBtn = '<button type="button" class="btn vp-feebtn" data-fee="' + esc(r.id) + '">Retest Fee</button> ' + crewBtn;
+      var action = r.status === 'Reported' ? '<button type="button" class="btn" data-verify="' + esc(r.id) + '">Verify</button>'
+        : r.status === 'Verified' ? '<button type="button" class="btn" data-unverify="' + esc(r.id) + '"' + verifiedTitle + '>Undo</button>' : '';
+      return '<tr>' +
+        '<td data-label="Applicant">' + (esc(r.applicant) || '<span class="vp-flag">(no name)</span>') +
+          (r.replacement || (boardBookings[r.bookingId] || {}).replacement ? ' <span class="vp-repltag">REPLACEMENT</span>' : '') +
+          (isYouth(r.age) ? ' <span class="vp-youth">YOUTH · ' + esc(r.age) + '</span>' : r.age > 0 && r.age < 19 ? '<span class="vp-minor">Age ' + esc(r.age) + '</span>' : '') +
+          (f.length ? '<br><span class="vp-flag">⚠ ' + esc(f.join(' · ')) + '</span>' : '') + '</td>' +
+        '<td data-label="Exam">' + examBadges(r.bookingOnly ? r.exams : [r.exam]) + '</td>' +
+        '<td data-label="SQ">' + sqCell(r) + '</td>' +
+        '<td data-label="Session" class="num"><span class="vp-code-tag" title="' + esc(SESSION_NAME[r.slot] || '') + '">' + esc(r.slot || '') + '</span> ' +
+          (r.scheduled ? esc(centralClock(r.scheduled)) : '') + '</td>' +
+        '<td data-label="VE"><span class="call">' + (esc(r.ve) || '—') + '</span>' + (r.room ? '<span class="vp-sub vp-code-tag">' + esc(r.room) + '</span>' : '') + '</td>' +
+        '<td data-label="Time" class="num">' + time + (r.started ? '<span class="vp-sub">from ' + utcTime(r.started) + 'Z</span>' : '') + '</td>' +
+        '<td data-label="Score" class="num">' + (r.score == null ? '—' : r.score + '/' + r.out) + '</td>' +
+        '<td data-label="Result">' + result + '</td>' +
+        '<td data-label="Status"' + verifiedTitle + '>' + status + '</td>' +
+        '<td class="actions">' + crewBtn + action + '</td></tr>';
+    }).join('');
+  }
+  function sqCell(r) {
+    var v = r.sq || '', isOther = v.indexOf('OTHER:') === 0;
+    return '<select class="dash-input vp-sqcell' + (v ? '' : ' is-needed') + '" data-sq-for="' + esc(r.id) + '" aria-label="SQ for ' + esc(r.applicant) + '">' +
+      '<option value="">SQ Needed</option>' +
+      SQ.map(function (x) { return '<option value="' + x[0] + '"' + (x[0] === v ? ' selected' : '') + '>' + esc(x[1]) + '</option>'; }).join('') +
+      (isOther ? '<option value="' + esc(v) + '" selected>Other: ' + esc(v.slice(6)) + '</option>' : '') +
+      '<option value="OTHER">Other…</option></select>';
+  }
+  function saveSq(id, v) {
+    var r = board.filter(function (x) { return x.id === id; })[0]; if (!r) return;
+    call('sq.set', { resultId: r.bookingOnly ? '' : r.id, bookingId: r.bookingId || '', sq: v })
+      .then(loadBoard).catch(function (err) { say($('vp-board-sync'), err.message, 'error'); });
+  }
+  $('vp-board-body').addEventListener('change', function (e) {
+    var sel = e.target.closest('[data-sq-for]'); if (!sel) return;
+    var id = sel.getAttribute('data-sq-for');
+    if (sel.value === 'OTHER') {
+      var td = sel.parentNode;
+      td.innerHTML = '<form class="vp-sqform" data-sq-form="' + esc(id) + '"><input class="dash-input is-needed vp-sqcell" maxlength="40" placeholder="Source" aria-label="Other SQ source" required>' +
+        '<button type="submit" class="btn">Set</button></form>';
+      td.querySelector('input').focus();
+      return;
+    }
+    if (sel.value) saveSq(id, sel.value);
+  });
+  $('vp-board-body').addEventListener('submit', function (e) {
+    var f = e.target.closest('[data-sq-form]'); if (!f) return;
+    e.preventDefault();
+    var t = f.querySelector('input').value.trim();
+    if (!t) { f.querySelector('input').focus(); return; }
+    saveSq(f.getAttribute('data-sq-form'), 'OTHER:' + t);
+  });
+  $('vp-board-body').addEventListener('click', function (e) {
+    var b = e.target.closest('button'); if (!b || b.type === 'submit') return;
+    if (b.hasAttribute('data-crew')) { openCrew(b.getAttribute('data-crew')); return; }
+    if (b.hasAttribute('data-fee')) { openFee(board.filter(function (x) { return x.id === b.getAttribute('data-fee'); })[0]); return; }
+    var id = b.getAttribute('data-verify') || b.getAttribute('data-unverify');
+    if (!id) return;
+    b.disabled = true;
+    call('results.verify', { id: id, undo: b.hasAttribute('data-unverify') }).then(loadBoard)
+      .catch(function (err) { b.disabled = false; say($('vp-board-sync'), err.message, 'error'); });
+  });
+  ['vp-board-date'].forEach(function (id) { $(id).addEventListener('change', loadBoard); });
+  ['vp-board-slot', 'vp-board-ve', 'vp-board-status'].forEach(function (id) { $(id).addEventListener('change', renderBoard); });
+  $('vp-board-slot').addEventListener('change', loadRoster);
+  $('vp-board-refresh').addEventListener('click', loadBoard);
+  $('vp-board-export').addEventListener('click', function () {
+    var rows = [['Date', 'Session', 'Booked', 'Room', 'Applicant', 'Age', 'Exam', 'SQ', 'VE', 'Started UTC', 'Time', 'Score', 'Out of', 'Result', 'Status', 'Verified by', 'Flags']];
+    boardRows().forEach(function (r) {
+      rows.push([r.date, r.slot, r.scheduled ? centralClock(r.scheduled) : '', r.room, r.applicant, ageOut(r.age), r.bookingOnly ? r.exams.join('+') : r.exam, sqText(r.sq), r.ve, r.started || '', r.elapsed == null ? '' : fmtDur(r.elapsed),
+        r.score == null ? '' : r.score, r.out, r.passed === true ? 'Pass' : r.passed === false ? 'Not passed' : '',
+        r.status, r.verifiedBy || '', flags(r).join('; ')]);
+    });
+    download('PARC-session-' + $('vp-board-date').value + '.csv', csv(rows), 'text/csv');
+  });
+  /* ---------------------------------------- VEs in this session (Team Lead) */
+  var roster = [];
+  function boardSession() { return $('vp-board-slot').value; }
+  function loadRoster() {
+    var body = $('vp-svs-body'), slot = boardSession();
+    if (!slot) {
+      roster = [];
+      body.innerHTML = '<tr><td colspan="9"><p class="vp-empty">Choose one session above to see and record its VEs.</p></td></tr>';
+      $('vp-svs-count').textContent = '';
+      return Promise.resolve();
+    }
+    return call('session.roster', { date: $('vp-board-date').value, slot: slot }).then(function (res) {
+      roster = res.ves || [];
+      $('vp-svs-count').textContent = roster.length || '';
+      var admin = rank(me.role) >= 2;
+      body.innerHTML = roster.length ? roster.map(function (v) {
+        return '<tr><td data-label="Call sign" class="call">' + esc(v.call) + '</td>' +
+          '<td data-label="Name">' + esc(v.name || '') + '</td>' +
+          '<td data-label="Function"><span class="vp-code-tag" title="' + esc(FUNC_NAME[v.func] || '') + '">' + esc(v.func || '—') + '</span></td>' +
+          '<td data-label="Sign">' + (v.sign ? '<span class="vp-signtag">SIGN</span>' : '—') + '</td>' +
+          '<td data-label="Room" class="vp-code-tag">' + esc(v.room || '—') + '</td>' +
+          '<td data-label="Checked in" class="num">' + (v.checkin ? esc(utcTime(v.checkin)) + 'Z' : '—') + '</td>' +
+          '<td data-label="On exams" class="num">' + (v.exams || 0) + '</td>' +
+          '<td data-label="Added by">' + (v.addedBy && v.addedBy !== v.call ? esc(v.addedBy) + ' <span class="dash-tag">/addve</span>' : 'Self') + '</td>' +
+          '<td class="actions">' + (admin ? '<button type="button" class="btn" data-rmve="' + esc(v.call) + '">Remove</button>' : '') + '</td></tr>';
+      }).join('') : '<tr><td colspan="9"><p class="vp-empty">No VEs checked in to ' + esc(slot) + ' yet.</p></td></tr>';
+    }).catch(function (err) { say($('vp-svs-status'), err.message, 'error'); });
+  }
+  $('vp-addve-form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var st = $('vp-svs-status'), raw = $('vp-addve').value.trim();
+    var m = /^(?:\/addve\s+)?([A-Za-z0-9]{1,2}[0-9][A-Za-z0-9]{1,4})$/i.exec(raw);
+    if (!boardSession()) { say(st, 'Choose one session above first.', 'error'); return; }
+    if (!m) { say(st, 'Type /addve and the call sign, for example /addve KD0XAG.', 'error'); $('vp-addve').focus(); return; }
+    var c = m[1].toUpperCase();
+    say(st, 'Adding ' + c + '…');
+    call('session.addve', { date: $('vp-board-date').value, slot: boardSession(), call: c }).then(function (res) {
+      $('vp-addve').value = '';
+      say(st, (DEMO ? 'Demo: ' : '') + c + ' added to ' + boardSession() + '. Posted /addve ' + c + ' to the admin circle.' +
+        (res.unknown ? ' ' + c + ' is not on the manifest yet, so an Admin will need to add them.' : ''), 'ok');
+      loadRoster();
+    }).catch(function (err) { say(st, err.message, 'error'); });
+  });
+  $('vp-svs-body').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-rmve]'); if (!b) return;
+    var c = b.getAttribute('data-rmve');
+    ask('Remove ' + c + ' from ' + boardSession() + '?', '<p>' + esc(c) + ' will be taken off this session\'s VE list. Exams they were on keep their record.</p>', 'Remove').then(function (ok) {
+      if (!ok) return;
+      call('session.removeve', { date: $('vp-board-date').value, slot: boardSession(), call: c }).then(loadRoster)
+        .catch(function (err) { say($('vp-svs-status'), err.message, 'error'); });
+    });
+  });
+  // The quiet button: two presses, no explanation on screen.
+  var signal = $('vp-signal'), signalTimer = null;
+  signal.addEventListener('click', function () {
+    if (!signal.classList.contains('is-armed')) {
+      signal.classList.add('is-armed'); signal.textContent = '?';
+      signalTimer = setTimeout(function () { signal.classList.remove('is-armed'); signal.textContent = '◉'; }, 4000);
+      return;
+    }
+    clearTimeout(signalTimer);
+    signal.classList.remove('is-armed'); signal.textContent = '…'; signal.disabled = true;
+    call('alert.needves', { date: $('vp-board-date').value, slot: boardSession() }).then(function () {
+      signal.textContent = '✓';
+    }).catch(function () { signal.textContent = '✕'; })
+      .then(function () { setTimeout(function () { signal.textContent = '◉'; signal.disabled = false; }, 3000); });
+  });
+
+  /* ------------------------------------------ crew and details for one exam */
+  var crewRow = null;
+  function crewKey(r) { return r.bookingId || r.id; }
+  function openCrew(id) {
+    crewRow = board.filter(function (x) { return x.id === id; })[0]; if (!crewRow) return;
+    var r = crewRow, bk = boardBookings[r.bookingId] || {};
+    $('vp-crew-h').textContent = r.applicant || 'Applicant';
+    var facts = [
+      ['Call sign', bk.callsign || 'None'], ['FRN', bk.frn || '—'], ['PIN', bk.pin || '—'],
+      ['Phone', bk.phone || '—'], ['Email', bk.email || '—'], ['Location', [bk.city, bk.state].filter(Boolean).join(', ') || '—'],
+      ['Age', isYouth(r.age) ? r.age + ' (YOUTH)' : ageOut(r.age)], ['Exam', r.bookingOnly ? (r.exams || []).join(', ') : r.exam],
+      ['Session', sessionLabel(r.slot) + (r.scheduled ? ', booked ' + centralClock(r.scheduled) + ' CT' : '')], ['SQ', r.sq ? sqText(r.sq) : 'Needed']
+    ];
+    $('vp-crew-facts').innerHTML = facts.map(function (f) {
+      var v = esc(f[1]);
+      if (f[0] === 'Phone' && bk.phone) v = '<a href="tel:' + esc(bk.phone.replace(/[^\d+]/g, '')) + '">' + v + '</a>';
+      if (f[0] === 'Email' && bk.email) v = '<a href="mailto:' + esc(bk.email) + '">' + v + '</a>';
+      return '<dt>' + esc(f[0]) + '</dt><dd>' + v + '</dd>';
+    }).join('');
+    fillSelect($('vp-crew-ve'), roster.map(function (v) { return [v.call, v.call + ' ' + (v.name || '')]; }), roster.length ? 'Add a VE from this session…' : 'No VEs checked in');
+    fillSelect($('vp-crew-func'), FUNC_OPTS);
+    fillSelect($('vp-crew-room'), ROOM_OPTS);
+    say($('vp-crew-status'), '');
+    $('vp-crew-full').hidden = rank(me.role) < 2;
+    $('vp-crew').showModal();
+    loadCrew();
+  }
+  function loadCrew() {
+    var key = crewKey(crewRow);
+    call('exam.crew', { key: key }).then(function (res) {
+      var list = res.crew || [];
+      $('vp-crew-body').innerHTML = list.length ? list.map(function (c) {
+        var ev = c.events || [], last = ev[ev.length - 1], out = last && !last.back;
+        var hist = ev.filter(function (x) { return x.back; }).map(function (x) { return 'left ' + utcTime(x.out) + 'Z' + (x.back ? ', back ' + utcTime(x.back) + 'Z' : ''); }).join('; ');
+        return '<tr><td class="call">' + esc(c.call) + ' <span class="dash-tag">' + esc(c.name || '') + '</span></td>' +
+          '<td><span class="vp-code-tag" title="' + esc(FUNC_NAME[c.func] || '') + '">' + esc(c.func || '—') + '</span></td>' +
+          '<td>' + (c.sign ? '<span class="vp-signtag">SIGN</span>' : '—') + '</td>' +
+          '<td class="vp-code-tag">' + esc(c.room || '') + '</td>' +
+          '<td>' + (out ? '<span class="vp-left">Left ' + esc(utcTime(last.out)) + 'Z</span>' : 'Present') + (hist ? '<br><span class="dash-tag">' + esc(hist) + '</span>' : '') + '</td>' +
+          '<td class="actions"><button type="button" class="btn" data-left="' + esc(c.call) + '" data-dir="' + (out ? 'back' : 'out') + '">' + (out ? 'Returned' : 'Left') + '</button></td></tr>';
+      }).join('') : '<tr><td colspan="6"><p class="vp-empty">No VEs recorded on this exam yet.</p></td></tr>';
+    }).catch(function (err) { say($('vp-crew-status'), err.message, 'error'); });
+    call('obs.list', { key: key }).then(function (res) { $('vp-crew-obs').innerHTML = obsHtml(res.notes || []); }).catch(function () {});
+  }
+  $('vp-crew-body').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-left]'); if (!b) return;
+    b.disabled = true;
+    call('exam.left', { key: crewKey(crewRow), call: b.getAttribute('data-left'), dir: b.getAttribute('data-dir') }).then(loadCrew)
+      .catch(function (err) { b.disabled = false; say($('vp-crew-status'), err.message, 'error'); });
+  });
+  $('vp-crew-add').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var c = $('vp-crew-ve').value; if (!c) return;
+    call('exam.assign', { key: crewKey(crewRow), bookingId: crewRow.bookingId || '', applicant: crewRow.applicant, date: crewRow.date,
+      slot: crewRow.slot, call: c, func: $('vp-crew-func').value, room: $('vp-crew-room').value, sign: $('vp-crew-sign').checked }).then(function () { loadCrew(); loadRoster(); })
+      .catch(function (err) { say($('vp-crew-status'), err.message, 'error'); });
+  });
+  $('vp-crew-ve').addEventListener('change', function () {
+    var v = roster.filter(function (x) { return x.call === $('vp-crew-ve').value; })[0]; if (!v) return;
+    if (v.func) $('vp-crew-func').value = v.func;
+    if (v.room) $('vp-crew-room').value = v.room;
+    $('vp-crew-sign').checked = !!v.sign;
+  });
+  $('vp-crew-close').addEventListener('click', function () { $('vp-crew').close(); });
+
+  /* ===================================================== REPLACEMENT exams */
+  // When a booking was made in error (a misspelled name, a wrong email or
+  // phone...), an Admin opens a new slot at the next free 10-minute mark for
+  // that applicant and gets a sign-up link with their name already filled in.
+  // The original booking is left exactly as it is. The new slot shows on the
+  // lists straight away, with the applicant's name in it.
+  var repls = [];
+  /** The next 10-minute mark from now that no other REPLACEMENT exam has. */
+  function replSlot(now, taken) {
+    var t = Math.ceil((now || new Date()).getTime() / 600000) * 600000;
+    while ((taken || []).indexOf(t) >= 0) t += 600000;
+    return new Date(t);
+  }
+  function replLink(base, iso, name) {
+    return base.replace(/\/+$/, '') + '/' + iso + '?month=' + iso.slice(0, 7) + '&date=' + iso.slice(0, 10) +
+      (name ? '&name=' + encodeURIComponent(name) : '');
+  }
+  /** A REPLACEMENT slot the applicant has not signed up for yet, as a list row. */
+  function replPlaceholder(x) {
+    return { id: 'repl:' + x.id, replId: x.id, replacement: true, date: x.date, start: x.start, session: x.session,
+      name: x.forName, exams: [], status: 'Pending', callsign: '', city: '', state: '', frn: '', pin: '', sq: '', age: null };
+  }
+  function replMessage(r) {
+    return 'Hello ' + r.forName + ',\n\n' +
+      'Please use this link to sign up for your PARC amateur radio exam at ' + centralClock(r.start) + ' Central today. ' +
+      'Check that your name, email, phone and address are entered exactly right.\n\n' + r.link + '\n\n— PARC VE Team';
+  }
+  function renderReplForm() {
+    var admin = me && rank(me.role) >= 2;
+    $('vp-repl-form').hidden = !admin;
+    if (!admin) return;
+    var taken = repls.filter(function (x) { return x.status !== 'Canceled'; }).map(function (x) { return new Date(x.start).getTime(); });
+    var s2 = replSlot(new Date(), taken);
+    $('vp-repl-when').innerHTML = 'The slot will be <strong>' + esc(centralClock(s2.toISOString())) + ' CT</strong> (' + esc(sessionLabel(sessionFor(s2))) + ').';
+  }
+  function loadRepl() {
+    return call('replacement.list', { date: $('vp-board-date').value }).then(function (res) {
+      repls = res.replacements || [];
+      renderReplForm();
+      var live = repls.filter(function (r) { return r.status !== 'Canceled'; }).length;
+      $('vp-repl-count').textContent = live || '';
+      var admin = rank(me.role) >= 2;
+      $('vp-repl-list').innerHTML = repls.length ? repls.map(function (r) {
+        var st = r.status === 'Booked' ? pill('Signed up' + (r.bookedName && r.bookedName !== r.forName ? ' as ' + r.bookedName : ''), 'verified')
+          : r.status === 'Canceled' ? pill('Canceled', 'inactive')
+          : new Date(r.start) < new Date() ? pill('Time passed, not signed up', 'fail') : pill('Waiting for sign-up', 'progress');
+        return '<li class="vp-repl' + (r.status === 'Canceled' ? ' is-canceled' : '') + '">' +
+          '<div class="vp-repl__top"><span class="vp-repltag">REPLACEMENT</span> <strong class="mono">' + esc(centralClock(r.start)) + ' CT</strong> ' +
+          '<span class="vp-code-tag">' + esc(r.session) + '</span> <strong>' + esc(r.forName) + '</strong> ' + st + '</div>' +
+          '<div class="vp-repl__who">Made by ' + esc(r.by) + ' at ' + esc(centralClock(r.created)) + '</div>' +
+          (r.status === 'Canceled' ? '' :
+          '<div class="vp-repl__link"><label class="sr-only" for="repl-' + esc(r.id) + '">Sign-up link for ' + esc(r.forName) + '</label>' +
+          '<input class="dash-input mono ve-allow-copy" id="repl-' + esc(r.id) + '" readonly value="' + esc(r.link) + '">' +
+          '<button type="button" class="btn" data-repl-copy="' + esc(r.id) + '">Copy Link</button>' +
+          '<button type="button" class="btn" data-repl-msg="' + esc(r.id) + '">Copy Message</button>' +
+          (admin ? '<button type="button" class="btn" data-repl-cancel="' + esc(r.id) + '">Cancel</button>' : '') + '</div>') + '</li>';
+      }).join('') : '<li class="vp-empty">No REPLACEMENT exams for this date.</li>';
+    }).catch(function (err) { say($('vp-repl-status'), err.message, 'error'); });
+  }
+  $('vp-repl-form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var st = $('vp-repl-status'), nm = $('vp-repl-for').value.trim();
+    if (!nm) { say(st, "Enter the applicant's name.", 'error'); $('vp-repl-for').focus(); return; }
+    say(st, 'Creating…');
+    call('replacement.create', { forName: nm }).then(function (res) {
+      $('vp-repl-for').value = '';
+      var r = res.replacement;
+      copyText(r.link).catch(function () {});
+      say(st, (DEMO ? 'Demo: ' : '') + 'REPLACEMENT exam for ' + r.forName + ' at ' + centralClock(r.start) + ' CT created. The link is copied; send it to them now.', 'ok');
+      loadBoard();
+    }).catch(function (err) { say(st, err.message, 'error'); });
+  });
+  $('vp-repl-list').addEventListener('click', function (e) {
+    var b = e.target.closest('button'); if (!b) return;
+    var id = b.getAttribute('data-repl-copy') || b.getAttribute('data-repl-msg') || b.getAttribute('data-repl-cancel');
+    var r = repls.filter(function (x) { return x.id === id; })[0]; if (!r) return;
+    if (b.hasAttribute('data-repl-cancel')) {
+      ask('Cancel the REPLACEMENT exam for ' + r.forName + '?', '<p>The ' + esc(centralClock(r.start)) + ' CT slot will be marked canceled here. If ' + esc(r.forName) + ' already signed up through the link, cancel that booking in Calendly as well.</p>', 'Cancel It')
+        .then(function (ok) { if (ok) call('replacement.cancel', { id: id }).then(loadBoard).catch(function (err) { say($('vp-repl-status'), err.message, 'error'); }); });
+      return;
+    }
+    var text = b.hasAttribute('data-repl-msg') ? replMessage(r) : r.link, label = b.textContent;
+    logEvent('copy-replacement', b.hasAttribute('data-repl-msg') ? 'Copied REPLACEMENT message' : 'Copied REPLACEMENT link', r.forName + ' · ' + centralClock(r.start));
+    copyText(text).then(function () { b.textContent = 'Copied'; setTimeout(function () { b.textContent = label; }, 1500); })
+      .catch(function () { var i = $('repl-' + id); if (i) { i.select(); } say($('vp-repl-status'), 'Select the link and copy it by hand.', 'error'); });
+  });
+  setInterval(function () { if (me && !$('panel-board').hidden) renderReplForm(); }, 15000);
+
+  /* ============================================================= Retest Fee */
+  // Team Leads and Admins email the PARC Retest Fee link to an applicant who
+  // did not pass. The link carries the applicant's email (prefilled_email) and
+  // a reference (client_reference_id), so the backend can match the Stripe
+  // payment to them and the list shows when they have paid.
+  var RETEST_LINK = 'https://buy.stripe.com/5kAcPI8gq6Pr0x28wA';
+  var fees = [], feeFor = null;
+  function feeLink(f) {
+    return RETEST_LINK + '?prefilled_email=' + encodeURIComponent(f.email || '') + '&client_reference_id=' + encodeURIComponent(f.id);
+  }
+  var PAY_TOKEN = '{PAYMENT LINK}';
+  /** The message. The link is the applicant's own, put in place of {PAYMENT LINK} when it is sent or copied. */
+  function feeBody(name) {
+    return (name ? 'Hello ' + name + ',' : 'Hello,') + '\n\n' +
+      'Thank you for testing with PARC. To retest during this session, please pay the Retest Fee with this secure Stripe link:\n\n' +
+      PAY_TOKEN + '\n\n' +
+      'Once you have paid, please let the VE team in your session know. We will watch for your payment to clear and then continue with your retest.\n\n' +
+      '— PARC VE Team';
+  }
+  function fillLink(body, link) {
+    return body.indexOf(PAY_TOKEN) >= 0 ? body.split(PAY_TOKEN).join(link) : body + '\n\n' + link;
+  }
+  /** Who a fee row belongs to on the board: by result, then booking, then name. */
+  function feeOf(r) {
+    return fees.filter(function (f) {
+      return (r.id && f.resultId === r.id) || (r.bookingId && f.bookingId === r.bookingId) ||
+        (!f.resultId && !f.bookingId && normName(f.applicant) === normName(r.applicant) && f.date === r.date);
+    }).sort(function (a, b) { return a.created < b.created ? 1 : -1; })[0];
+  }
+  function money(f) { return '$' + Number(f.amount || 0).toFixed(2); }
+  function paidLine(f) {
+    var when = f.paidAt ? new Date(f.paidAt).toLocaleString('en-US', { timeZone: CENTRAL, month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+    var dash = f.paymentIntent ? 'https://dashboard.stripe.com/payments/' + encodeURIComponent(f.paymentIntent) : '';
+    var a = function (txt) { return dash ? '<a href="' + esc(dash) + '" target="_blank" rel="noopener">' + esc(txt) + '</a>' : esc(txt); };
+    return a(money(f)) + ' ' + esc((f.currency || 'usd').toUpperCase()) + ' ' + pill('Succeeded', 'pass') +
+      (f.last4 ? ' ' + a('•••• ' + f.last4) : '') + (f.method ? ' ' + a(f.method) : '') + (when ? ' · ' + esc(when) + ' CT' : '');
+  }
+  function feeChip(f) {
+    if (!f) return '';
+    return f.status === 'Paid' ? '<span class="vp-feechip is-paid" title="Paid ' + esc(money(f)) + '">Retest Fee paid</span>'
+      : '<span class="vp-feechip">Retest Fee sent</span>';
+  }
+  function loadFees(force) {
+    var sync = $('vp-fee-sync');
+    if (force) say(sync, 'Checking Stripe…');
+    return call(force ? 'retest.check' : 'retest.list', { date: $('vp-board-date').value }).then(function (res) {
+      fees = res.fees || [];
+      $('vp-fee-count').textContent = fees.filter(function (f) { return f.status !== 'Paid'; }).length || '';
+      $('vp-fee-list').innerHTML = fees.length ? fees.map(function (f) {
+        return '<li class="vp-fee' + (f.status === 'Paid' ? ' is-paid' : '') + '">' +
+          '<div class="vp-fee__top"><strong>' + esc(f.applicant) + '</strong> <span class="dash-tag">' + esc(f.email) + '</span>' +
+          (f.exam ? ' ' + examBadges([f.exam]) : '') + '</div>' +
+          '<div class="vp-fee__pay">' + (f.status === 'Paid' ? paidLine(f) : pill('Waiting for payment', 'progress') +
+            ' <span class="dash-tag">sent ' + esc(localWhen(f.created)) + ' by ' + esc(f.by) + '</span>') + '</div>' +
+          (f.status === 'Paid' ? '' : '<div class="vp-fee__acts"><button type="button" class="btn" data-fee-resend="' + esc(f.id) + '">Send Again</button>' +
+            '<button type="button" class="btn" data-fee-copy="' + esc(f.id) + '">Copy Link</button></div>') + '</li>';
+      }).join('') : '<li class="vp-empty">No Retest Fee sent on this date, and none waiting.</li>';
+      if (res.checked && force) say(sync, 'Checked Stripe ' + new Date(res.checked).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }), 'ok');
+      renderBoard();
+    }).catch(function (err) { say(sync, err.message, 'error'); });
+  }
+  function openFee(row) {
+    var bk = row && row.bookingId ? boardBookings[row.bookingId] || {} : {};
+    feeFor = row || null;
+    $('vp-fee-name').value = row ? row.applicant || '' : '';
+    $('vp-fee-email').value = bk.email || (row && row.email) || '';
+    $('vp-fee-body').value = feeBody($('vp-fee-name').value.trim());
+    feeEdited = false;
+    say($('vp-fee-status'), '');
+    $('vp-fee').showModal();
+    $(row ? 'vp-fee-email' : 'vp-fee-name').focus();
+  }
+  function feeInput(includeLinkCheck) {
+    var nm = $('vp-fee-name').value.trim(), em = $('vp-fee-email').value.trim(), st = $('vp-fee-status');
+    if (!nm) { say(st, "Enter the applicant's name.", 'error'); $('vp-fee-name').focus(); return null; }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em)) { say(st, 'Enter a valid email address.', 'error'); $('vp-fee-email').focus(); return null; }
+    return { applicant: nm, email: em, body: $('vp-fee-body').value, bookingId: feeFor ? feeFor.bookingId || '' : '',
+      resultId: feeFor && !feeFor.bookingOnly ? feeFor.id : '', exam: feeFor ? feeFor.exam || '' : '', date: feeFor ? feeFor.date : $('vp-board-date').value };
+  }
+  // Keep the greeting in step with the name, unless the message has been edited by hand.
+  var feeEdited = false;
+  $('vp-fee-body').addEventListener('input', function () { feeEdited = true; });
+  $('vp-fee-name').addEventListener('input', function () { if (!feeEdited) $('vp-fee-body').value = feeBody($('vp-fee-name').value.trim()); });
+  $('vp-fee-form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var d = feeInput(); if (!d) return;
+    say($('vp-fee-status'), 'Sending…');
+    call('retest.send', d).then(function (res) {
+      $('vp-fee').close();
+      say($('vp-fee-sync'), (DEMO ? 'Demo: not actually emailed. ' : '') + 'Retest Fee sent to ' + res.fee.email + '.', 'ok');
+      loadFees();
+    }).catch(function (err) { say($('vp-fee-status'), err.message, 'error'); });
+  });
+  $('vp-fee-copy').addEventListener('click', function () {
+    var d = feeInput(); if (!d) return;
+    // Record it first so the copied link carries a real reference.
+    call('retest.send', Object.assign({ noEmail: true }, d)).then(function (res) {
+      var text = fillLink(d.body, res.fee.link);
+      return copyText('Subject: PARC Retest Fee\n\n' + text).then(function () {
+        $('vp-fee').close(); say($('vp-fee-sync'), 'Message copied with a tracked link. Paste it into an email to ' + d.email + '.', 'ok'); loadFees();
+      });
+    }).catch(function (err) { say($('vp-fee-status'), err.message, 'error'); });
+  });
+  $('vp-fee-cancel').addEventListener('click', function () { $('vp-fee').close(); });
+  $('vp-fee-new').addEventListener('click', function () { openFee(null); });
+  $('vp-fee-check').addEventListener('click', function () { loadFees(true); });
+  $('vp-crew-fee').addEventListener('click', function () { var r = crewRow; $('vp-crew').close(); openFee(r); });
+  $('vp-fee-list').addEventListener('click', function (e) {
+    var b = e.target.closest('button'); if (!b) return;
+    var f = fees.filter(function (x) { return x.id === (b.getAttribute('data-fee-resend') || b.getAttribute('data-fee-copy')); })[0]; if (!f) return;
+    if (b.hasAttribute('data-fee-copy')) {
+      logEvent('copy-fee', 'Copied Retest Fee link', f.applicant + ' · ' + f.email);
+      copyText(f.link).then(function () { b.textContent = 'Copied'; setTimeout(function () { b.textContent = 'Copy Link'; }, 1500); });
+      return;
+    }
+    b.disabled = true;
+    call('retest.resend', { id: f.id }).then(function () { say($('vp-fee-sync'), (DEMO ? 'Demo: ' : '') + 'Sent again to ' + f.email + '.', 'ok'); b.disabled = false; })
+      .catch(function (err) { b.disabled = false; say($('vp-fee-sync'), err.message, 'error'); });
+  });
+  setInterval(function () { if (me && rank(me.role) >= 1 && !$('panel-board').hidden) loadFees(); }, 120000);
+
+  function refreshBoardCount() {
+    call('results.list', { date: centralDate() }).then(function (res) {
+      var slot = defaultSlot();
+      var c = (res.results || []).filter(function (r) { return r.slot === slot && flags(r).length; }).length;
+      $('vp-board-count').textContent = c || '';
+    }).catch(function () {});
+  }
+  setInterval(function () {
+    if (!me) return;
+    if (!$('panel-board').hidden) loadBoard();
+    else if (rank(me.role) >= 1) refreshBoardCount();
+  }, 30000);
+
+  /* =================================================== TEAM LEAD: phonebook */
+  var contacts = [];
+  function loadPhonebook() {
+    return call('phonebook.list').then(function (res) { contacts = res.contacts || []; renderPhonebook(); })
+      .catch(function (err) { $('vp-pb-body').innerHTML = '<tr><td colspan="9"><p class="vp-empty">' + esc(err.message) + '</p></td></tr>'; });
+  }
+  function pbRows() {
+    var q = $('vp-pb-search').value.trim().toLowerCase(), role = $('vp-pb-role').value, inact = $('vp-pb-inactive').checked;
+    return contacts.filter(function (c) {
+      if (!inact && c.status === 'Inactive') return false;
+      if (role && c.role !== role) return false;
+      if (q && [c.call, c.name, (c.vecs || []).join(' '), c.tz, c.email].join(' ').toLowerCase().indexOf(q) < 0) return false;
+      return true;
+    }).sort(function (a, b) { return rank(b.role) - rank(a.role) || a.call.localeCompare(b.call); });
+  }
+  function roleBadge(r) {
+    return '<span class="vp-role' + (r === 'Admin' ? ' vp-role--admin' : r === 'Team Lead' ? ' vp-role--lead' : '') + '">' + esc(r) + '</span>';
+  }
+  function statusPill(s) { return pill(s, s === 'Active' ? 'active' : s === 'Candidate' ? 'candidate' : 'inactive'); }
+  function renderPhonebook() {
+    var rows = pbRows();
+    $('vp-pb-tag').textContent = rows.length + ' of ' + contacts.length + ' VEs';
+    $('vp-pb-body').innerHTML = rows.length ? rows.map(function (c) {
+      var tg = (c.telegram || '').replace(/^@/, '');
+      return '<tr class="vp-contact' + (c.status === 'Inactive' ? ' is-inactive' : '') + '">' +
+        '<td data-label="Call sign" class="call"><a href="https://www.qrz.com/db/' + encodeURIComponent(c.call) + '" target="_blank" rel="noopener">' + esc(c.call) + '</a></td>' +
+        '<td data-label="Name">' + esc(c.name) + '</td>' +
+        '<td data-label="Role">' + roleBadge(c.role) + '</td>' +
+        '<td data-label="VECs">' + esc((c.vecs || []).join(', ') || '—') + '</td>' +
+        '<td data-label="Phone">' + (c.phone ? '<a href="tel:' + esc(c.phone.replace(/[^\d+]/g, '')) + '">' + esc(c.phone) + '</a>' : '—') + '</td>' +
+        '<td data-label="Email">' + (c.email ? '<a href="mailto:' + esc(c.email) + '">' + esc(c.email) + '</a>' : '—') + '</td>' +
+        '<td data-label="Telegram">' + (tg ? '<a href="https://t.me/' + esc(encodeURIComponent(tg)) + '" target="_blank" rel="noopener">@' + esc(tg) + '</a>' : '—') + '</td>' +
+        '<td data-label="Time zone">' + esc(c.tz || '') + '</td>' +
+        '<td data-label="Status">' + statusPill(c.status) + '</td></tr>';
+    }).join('') : '<tr><td colspan="9"><p class="vp-empty">No VEs match.</p></td></tr>';
+  }
+  ['vp-pb-search', 'vp-pb-role', 'vp-pb-inactive'].forEach(function (id) {
+    $(id).addEventListener('input', renderPhonebook); $(id).addEventListener('change', renderPhonebook);
+  });
+  $('vp-pb-copy').addEventListener('click', function (e) {
+    var b = e.currentTarget;
+    var text = pbRows().map(function (c) {
+      return [c.call, c.name, c.role, c.phone, c.email, c.telegram].filter(Boolean).join(' | ');
+    }).join('\n');
+    copyText(text).then(function () { b.textContent = 'Copied'; setTimeout(function () { b.textContent = 'Copy Visible Contacts'; }, 1500); });
+  });
+
+  /* ======================================================= ADMIN: manifest */
+  var manifest = [];
+  function expiryCell(v) {
+    if (!v.expires) return '—';
+    var d = daysUntil(v.expires);
+    var when = new Date(v.expires + 'T12:00:00Z').toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' });
+    if (d < 0) return esc(when) + ' ' + pill('Expired', 'expired');
+    if (d <= 60) return esc(when) + ' ' + pill(d + ' days', 'soon');
+    return esc(when);
+  }
+  function loadManifest() {
+    return call('manifest.list').then(function (res) { manifest = res.manifest || []; renderManifest(); })
+      .catch(function (err) { $('vp-man-body').innerHTML = '<tr><td colspan="9"><p class="vp-empty">' + esc(err.message) + '</p></td></tr>'; });
+  }
+  function refreshManifestCount() {
+    call('manifest.list').then(function (res) {
+      manifest = res.manifest || [];
+      var c = manifest.filter(function (v) { return v.status !== 'Inactive' && v.expires && daysUntil(v.expires) <= 60; }).length;
+      $('vp-manifest-count').textContent = c || '';
+    }).catch(function () {});
+  }
+  function renderManifest() {
+    var q = $('vp-man-search').value.trim().toLowerCase(), st = $('vp-man-status').value;
+    var cnt = function (fn) { return manifest.filter(fn).length; };
+    var live = function (v) { return v.status !== 'Inactive'; };
+    var expiring = cnt(function (v) { return live(v) && v.expires && daysUntil(v.expires) >= 0 && daysUntil(v.expires) <= 60; });
+    var expired = cnt(function (v) { return live(v) && v.expires && daysUntil(v.expires) < 0; });
+    var tile = function (label, value, mod) {
+      return '<div class="vp-tile' + (mod ? ' vp-tile--' + mod : '') + '"><p class="vp-tile__label">' + label + '</p><p class="vp-tile__value">' + value + '</p></div>';
+    };
+    $('vp-man-tiles').innerHTML =
+      tile('Active VEs', cnt(function (v) { return v.status === 'Active'; }), 'ok') +
+      tile('Team Leads', cnt(function (v) { return live(v) && v.role === 'Team Lead'; })) +
+      tile('Admins', cnt(function (v) { return live(v) && v.role === 'Admin'; })) +
+      tile('Candidates', cnt(function (v) { return v.status === 'Candidate'; })) +
+      tile('Expiring ≤ 60 days', expiring, expiring ? 'alert' : '') +
+      tile('Expired', expired, expired ? 'alert' : '') +
+      tile('No PIN', cnt(function (v) { return live(v) && !v.hasPin; }));
+    $('vp-manifest-count').textContent = (expiring + expired) || '';
+
+    var rows = manifest.filter(function (v) {
+      if (st && v.status !== st) return false;
+      if (q && (v.call + ' ' + v.name).toLowerCase().indexOf(q) < 0) return false;
+      return true;
+    }).sort(function (a, b) {
+      return (a.status === 'Inactive') - (b.status === 'Inactive') || rank(b.role) - rank(a.role) || a.call.localeCompare(b.call);
+    });
+    $('vp-man-body').innerHTML = rows.length ? rows.map(function (v) {
+      var inactive = v.status === 'Inactive';
+      return '<tr class="' + (inactive ? 'is-inactive' : '') + '">' +
+        '<td data-label="Call sign" class="call">' + esc(v.call) + '</td>' +
+        '<td data-label="Name">' + esc(v.name) + (v.notes ? ' <span class="dash-tag" title="' + esc(v.notes) + '">📝</span>' : '') + '</td>' +
+        '<td data-label="Role">' + roleBadge(v.role) + '</td>' +
+        '<td data-label="Status">' + statusPill(v.status) + '</td>' +
+        '<td data-label="VECs">' + esc((v.vecs || []).join(', ') || '—') + '</td>' +
+        '<td data-label="Expires">' + expiryCell(v) + '</td>' +
+        '<td data-label="Sessions" class="num">' + (v.sessions90 || 0) + '</td>' +
+        '<td data-label="PIN">' + (v.hasPin ? pill('Set', 'yes') : pill('Not set', 'pending')) + '</td>' +
+        '<td class="actions"><button type="button" class="btn" data-edit="' + esc(v.call) + '">Edit</button> ' +
+        '<button type="button" class="btn" data-toggle="' + esc(v.call) + '">' + (inactive ? 'Reactivate' : 'Deactivate') + '</button></td></tr>';
+    }).join('') : '<tr><td colspan="9"><p class="vp-empty">No VEs match.</p></td></tr>';
+  }
+  $('vp-man-search').addEventListener('input', renderManifest);
+  $('vp-man-status').addEventListener('change', renderManifest);
+
+  var veDlg = $('vp-ve-dialog'), editing = null;
+  function openVe(v) {
+    editing = v ? v.call : null;
+    $('vp-ve-dialog-h').textContent = v ? 'Edit ' + v.call : 'Add VE';
+    $('vp-ve-call').value = v ? v.call : '';
+    $('vp-ve-name').value = v ? v.name : '';
+    $('vp-ve-role').value = v ? v.role : 'VE';
+    $('vp-ve-status').value = v ? v.status : 'Active';
+    document.querySelectorAll('input[name="vp-ve-vec"]').forEach(function (c) { c.checked = !!(v && v.vecs && v.vecs.indexOf(c.value) >= 0); });
+    $('vp-ve-expires').value = v ? v.expires || '' : '';
+    $('vp-ve-tz').value = v ? v.tz || 'Central' : 'Central';
+    $('vp-ve-phone').value = v ? v.phone || '' : '';
+    $('vp-ve-email').value = v ? v.email || '' : '';
+    $('vp-ve-telegram').value = v ? v.telegram || '' : '';
+    $('vp-ve-notes').value = v ? v.notes || '' : '';
+    $('vp-ve-pin').value = '';
+    $('vp-ve-pin').placeholder = v && v.hasPin ? 'PIN is set' : 'Required to sign in';
+    say($('vp-ve-status-msg'), '');
+    veDlg.showModal();
+    $(v ? 'vp-ve-name' : 'vp-ve-call').focus();
+  }
+  $('vp-man-add').addEventListener('click', function () { openVe(null); });
+  $('vp-ve-cancel').addEventListener('click', function () { veDlg.close(); });
+  $('vp-man-body').addEventListener('click', function (e) {
+    var b = e.target.closest('button'); if (!b) return;
+    var c = b.getAttribute('data-edit') || b.getAttribute('data-toggle');
+    var v = manifest.filter(function (x) { return x.call === c; })[0]; if (!v) return;
+    if (b.hasAttribute('data-edit')) { openVe(v); return; }
+    var to = v.status === 'Inactive' ? 'Active' : 'Inactive';
+    ask(to === 'Inactive' ? 'Deactivate ' + v.call + '?' : 'Reactivate ' + v.call + '?',
+      to === 'Inactive'
+        ? '<p>' + esc(v.name) + ' will no longer be able to sign in, will drop off page-outs, and will show as inactive in the phonebook. Their past results are kept.</p>'
+        : '<p>' + esc(v.name) + ' will be able to sign in again and will receive page-outs.</p>',
+      to === 'Inactive' ? 'Deactivate' : 'Reactivate'
+    ).then(function (ok) {
+      if (!ok) return;
+      call('manifest.save', { originalCall: v.call, ve: Object.assign({}, v, { status: to }) }).then(loadManifest)
+        .catch(function (err) { ask('Could not save', '<p>' + esc(err.message) + '</p>', 'Close', true); });
+    });
+  });
+  $('vp-ve-form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var msg = $('vp-ve-status-msg');
+    var callSign = $('vp-ve-call').value.trim().toUpperCase();
+    var pin = $('vp-ve-pin').value.trim();
+    if (!/^[A-Z0-9]{1,2}[0-9][A-Z0-9]{1,4}$/.test(callSign)) { say(msg, 'Enter a valid call sign.', 'error'); $('vp-ve-call').focus(); return; }
+    if (!$('vp-ve-name').value.trim()) { say(msg, 'Enter a name.', 'error'); $('vp-ve-name').focus(); return; }
+    if (pin && !/^\d{4,12}$/.test(pin)) { say(msg, 'A PIN is 4 to 12 digits.', 'error'); $('vp-ve-pin').focus(); return; }
+    var email = $('vp-ve-email').value.trim();
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { say(msg, 'Check the email address.', 'error'); return; }
+    var tg = $('vp-ve-telegram').value.trim();
+    var ve = {
+      call: callSign, name: $('vp-ve-name').value.trim(), role: $('vp-ve-role').value, status: $('vp-ve-status').value,
+      vecs: Array.prototype.map.call(document.querySelectorAll('input[name="vp-ve-vec"]:checked'), function (c) { return c.value; }),
+      expires: $('vp-ve-expires').value, tz: $('vp-ve-tz').value, phone: $('vp-ve-phone').value.trim(),
+      email: email, telegram: tg && tg[0] !== '@' ? '@' + tg : tg, notes: $('vp-ve-notes').value.trim()
+    };
+    say(msg, 'Saving…');
+    call('manifest.save', { originalCall: editing, ve: ve, pin: pin || null }).then(function () {
+      veDlg.close(); loadManifest();
+    }).catch(function (err) { say(msg, err.message, 'error'); });
+  });
+  $('vp-man-export').addEventListener('click', function () {
+    var rows = [['Call sign', 'Name', 'Role', 'Status', 'VECs', 'Accreditation expires', 'Time zone', 'Phone', 'Email', 'Telegram', 'Sessions (90 days)', 'PIN set', 'Notes']];
+    manifest.forEach(function (v) {
+      rows.push([v.call, v.name, v.role, v.status, (v.vecs || []).join('; '), v.expires, v.tz, v.phone, v.email, v.telegram, v.sessions90 || 0, v.hasPin ? 'Yes' : 'No', v.notes]);
+    });
+    download('PARC-VE-manifest-' + centralDate() + '.csv', csv(rows), 'text/csv');
+  });
+
+  /* ======================================================= ADMIN: page-out */
+  var poForm = $('vp-po-form');
+  $('vp-po-date').value = centralDate();
+  function activeVes() { return manifest.filter(function (v) { return v.status === 'Active'; }); }
+  function loadPageoutForm() {
+    var p = manifest.length ? Promise.resolve() : call('manifest.list').then(function (r) { manifest = r.manifest || []; });
+    p.then(function () {
+      $('vp-po-recips').innerHTML = activeVes().map(function (v) {
+        return '<label><input type="checkbox" name="vp-po-pick" value="' + esc(v.call) + '"> <span class="call">' +
+          esc(v.call) + '</span> ' + esc(v.name) + ' ' + roleBadge(v.role) + '</label>';
+      }).join('');
+      poPreview();
+    });
+  }
+  function poRecipients() {
+    var aud = (poForm.querySelector('input[name="vp-po-aud"]:checked') || {}).value;
+    if (aud === 'lead') return activeVes().filter(function (v) { return rank(v.role) >= 1; });
+    if (aud === 'pick') {
+      var picked = Array.prototype.map.call(poForm.querySelectorAll('input[name="vp-po-pick"]:checked'), function (c) { return c.value; });
+      return activeVes().filter(function (v) { return picked.indexOf(v.call) >= 0; });
+    }
+    return activeVes();
+  }
+  function poChannels() {
+    return Array.prototype.map.call(poForm.querySelectorAll('input[name="vp-po-ch"]:checked'), function (c) { return c.value; });
+  }
+  function poMessage() {
+    var d = $('vp-po-date').value, t = $('vp-po-time').value;
+    var when = d ? new Date(d + 'T12:00:00Z').toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' }) : '(date)';
+    var tm = t ? new Date('2000-01-01T' + t).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : '(time)';
+    var need = +$('vp-po-need').value || 1;
+    var urg = $('vp-po-urgency').value;
+    var lead = urg === 'Urgent' ? 'URGENT PARC VE PAGE-OUT' : urg === 'Soon' ? 'PARC VE page-out: short-handed' : 'PARC VE page-out';
+    var note = $('vp-po-note').value.trim();
+    return lead + '\n' + when + ', ' + tm + ' Central\n' +
+      'We need ' + need + ' VE' + (need === 1 ? '' : 's') + '.' + (note ? '\n' + note : '') +
+      '\nAnswer with your link: I can cover / Can\'t make it\n— ' + (me ? me.call : '') + ', PARC VE Team';
+  }
+  function poPreview() {
+    $('vp-po-preview').textContent = poMessage();
+    var r = poRecipients(), ch = poChannels();
+    var reach = { telegram: 0, email: 0, sms: 0 }, none = [];
+    r.forEach(function (v) {
+      var any = false;
+      // Live, the bot can only DM VEs who have linked Telegram (see linkTelegramUsers in Code.gs).
+      if (ch.indexOf('telegram') >= 0 && v.telegram && (DEMO || v.telegramLinked)) { reach.telegram++; any = true; }
+      if (ch.indexOf('email') >= 0 && v.email) { reach.email++; any = true; }
+      if (ch.indexOf('sms') >= 0 && v.phone) { reach.sms++; any = true; }
+      if (!any) none.push(v.call);
+    });
+    var parts = [];
+    if (ch.indexOf('telegram') >= 0) parts.push(reach.telegram + ' by Telegram');
+    if (ch.indexOf('email') >= 0) parts.push(reach.email + ' by email');
+    if (ch.indexOf('sms') >= 0) parts.push(reach.sms + ' by text');
+    $('vp-po-count').textContent = 'Goes to ' + r.length + ' VE' + (r.length === 1 ? '' : 's') +
+      (parts.length ? ': ' + parts.join(', ') + '.' : '. Choose at least one channel.') +
+      (none.length ? ' No contact on these channels for ' + none.join(', ') + '.' : '');
+  }
+  poForm.addEventListener('input', poPreview);
+  poForm.addEventListener('change', function (e) {
+    if (e.target.name === 'vp-po-aud') $('vp-po-recips').hidden = e.target.value !== 'pick';
+    poPreview();
+  });
+  poForm.addEventListener('submit', function (e) {
+    e.preventDefault();
+    var st = $('vp-po-status'), r = poRecipients(), ch = poChannels();
+    if (!$('vp-po-date').value || !$('vp-po-time').value) { say(st, 'Set the session date and time.', 'error'); return; }
+    if (!r.length) { say(st, 'Choose at least one VE.', 'error'); return; }
+    if (!ch.length) { say(st, 'Choose at least one channel.', 'error'); return; }
+    say(st, '');
+    ask('Send this page-out?',
+      '<p>To <strong>' + r.length + ' VE' + (r.length === 1 ? '' : 's') + '</strong> by ' + esc(ch.join(', ').replace('sms', 'text')) + '. Messages cannot be recalled once sent.</p>' +
+      '<p class="vp-preview">' + esc(poMessage()) + '</p>', 'Send Page-Out'
+    ).then(function (ok) {
+      if (!ok) return;
+      $('vp-po-send').disabled = true;
+      say(st, 'Sending…');
+      call('pageout.send', { pageout: {
+        date: $('vp-po-date').value, time: $('vp-po-time').value, need: +$('vp-po-need').value || 1,
+        urgency: $('vp-po-urgency').value, note: $('vp-po-note').value.trim(), message: poMessage(),
+        channels: ch, recipients: r.map(function (v) { return v.call; })
+      } }).then(function (res) {
+        $('vp-po-send').disabled = false;
+        say(st, (DEMO ? 'Demo: not actually sent. ' : '') + 'Page-out sent to ' + res.delivered + ' VE' + (res.delivered === 1 ? '' : 's') +
+          (res.skipped && res.skipped.length ? '. Not reached: ' + res.skipped.join(', ') : '.'), 'ok');
+        loadPageouts();
+      }).catch(function (err) { $('vp-po-send').disabled = false; say(st, err.message, 'error'); });
+    });
+  });
+
+  var pageouts = [];
+  function loadPageouts() {
+    return call('pageout.list').then(function (res) {
+      pageouts = res.pageouts || [];
+      $('vp-po-body').innerHTML = pageouts.length ? pageouts.map(function (p) {
+        var resp = p.responses || {}, yes = 0, no = 0;
+        Object.keys(resp).forEach(function (k) { if (resp[k] === 'yes') yes++; else if (resp[k] === 'no') no++; });
+        var when = new Date(p.date + 'T12:00:00Z').toLocaleDateString([], { month: 'short', day: 'numeric', timeZone: 'UTC' });
+        var tm = p.time ? new Date('2000-01-01T' + p.time).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : '';
+        return '<tr><td class="num">' + esc(localWhen(p.sent)) + '</td>' +
+          '<td>' + esc(when + ' ' + tm) + (p.urgency === 'Urgent' ? ' ' + pill('Urgent', 'fail') : '') + '</td>' +
+          '<td class="num">' + esc(p.need) + '</td>' +
+          '<td class="num">' + (p.recipients || []).length + '</td>' +
+          '<td class="num">' + (yes >= p.need ? pill(yes + ' ✓', 'yes') : yes) + '</td>' +
+          '<td class="num">' + no + '</td>' +
+          '<td class="actions"><button type="button" class="btn" data-po="' + esc(p.id) + '">Details</button></td></tr>';
+      }).join('') : '<tr><td colspan="7"><p class="vp-empty">No page-outs yet.</p></td></tr>';
+    }).catch(function (err) { $('vp-po-body').innerHTML = '<tr><td colspan="7"><p class="vp-empty">' + esc(err.message) + '</p></td></tr>'; });
+  }
+  $('vp-po-refresh').addEventListener('click', loadPageouts);
+  $('vp-po-body').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-po]'); if (!b) return;
+    var p = pageouts.filter(function (x) { return x.id === b.getAttribute('data-po'); })[0]; if (!p) return;
+    var resp = p.responses || {};
+    var name = function (c) { var v = manifest.filter(function (x) { return x.call === c; })[0]; return v ? v.name : ''; };
+    var list = function (kind) {
+      var l = (p.recipients || []).filter(function (c) { return kind ? resp[c] === kind : !resp[c]; });
+      return l.length ? '<ul>' + l.map(function (c) { return '<li><strong class="call">' + esc(c) + '</strong> ' + esc(name(c)) + '</li>'; }).join('') + '</ul>' : '<p class="dash-hint">None</p>';
+    };
+    ask('Page-out: ' + p.date + ' ' + (p.time || ''),
+      '<p class="dash-hint">Sent ' + esc(localWhen(p.sent)) + ' by ' + esc(p.by) + ' via ' + esc((p.channels || []).join(', ')) + '</p>' +
+      '<h3>Can cover</h3>' + list('yes') + '<h3>Can\'t make it</h3>' + list('no') + '<h3>No answer yet</h3>' + list(null),
+      'Close', true);
+  });
+
+  /* ============================================ ADMIN: push next available */
+  // The earliest time an applicant can book moves to now + 1-12 hours, or to
+  // 5:00 AM Central the next morning (DAY), and never past that 5:00 AM.
+  var calState = null;
+  function nextFiveAm(now) {
+    var today = centralDate(now);
+    var five = centralWall(today, 5, 0);
+    if (five.getTime() > now.getTime()) return five;
+    // Tomorrow by the calendar, not +24 hours, so a daylight-saving night is right.
+    var t = new Date(today + 'T12:00:00Z'); t.setUTCDate(t.getUTCDate() + 1);
+    return centralWall(t.toISOString().slice(0, 10), 5, 0);
+  }
+  function pushUntil(choice, now) {
+    now = now || new Date();
+    var cap = nextFiveAm(now);
+    if (choice === 'day') return cap;
+    var t = new Date(now.getTime() + (+choice) * 3600000);
+    return t < cap ? t : cap;
+  }
+  function calUntilText(iso) {
+    return new Date(iso).toLocaleString('en-US', { timeZone: CENTRAL, weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) + ' CT';
+  }
+  function pushChoice() { return (qs('input[name="vp-push"]:checked') || {}).value || '2'; }
+  function pushLabel(c) { return c === 'day' ? 'DAY' : c + ' hour' + (c === '1' ? '' : 's'); }
+  function pushActive() { return !!(calState && calState.until && new Date(calState.until) > new Date()); }
+  function renderCalChip() {
+    var chip = $('vp-cal-chip');
+    chip.hidden = !(me && rank(me.role) >= 2 && pushActive());
+    if (pushActive()) chip.textContent = 'Next available: ' + calUntilText(calState.until);
+  }
+  function loadCalendar() {
+    if (!me || rank(me.role) < 2) return Promise.resolve();
+    return call('calendar.status').then(function (res) {
+      calState = res.state || {};
+      var on = pushActive();
+      $('vp-cal-state').innerHTML = on ? '<span class="vp-state vp-state--paused">Pushed</span>' : '<span class="vp-state vp-state--open">Normal</span>';
+      $('vp-cal-detail').textContent = on
+        ? 'Next available is pushed to ' + calUntilText(calState.until) + ' (' + pushLabel(calState.choice) + ', set by ' + calState.by + '). Times before then cannot be booked.'
+        : 'Applicants can book any open time.';
+      $('vp-cal-resume').hidden = !on;
+      $('vp-cal-log').innerHTML = (res.log || []).length ? res.log.map(function (r) {
+        return '<tr><td class="num">' + esc(localWhen(r.at)) + '</td><td class="call">' + esc(r.by) + '</td><td>' + esc(r.action) + '</td>' +
+          '<td class="num">' + (r.until ? esc(calUntilText(r.until)) : '—') + '</td></tr>';
+      }).join('') : '<tr><td colspan="4"><p class="vp-empty">No pushes yet.</p></td></tr>';
+      renderCalChip(); calPreview();
+    }).catch(function (err) { say($('vp-cal-status'), err.message, 'error'); });
+  }
+  function calPreview() {
+    var c = pushChoice(), u = pushUntil(c), capped = c !== 'day' && u.getTime() < Date.now() + (+c) * 3600000 - 60000;
+    $('vp-cal-until').innerHTML = 'Next available becomes <strong>' + esc(calUntilText(u.toISOString())) + '</strong>' +
+      (capped ? ' <span class="dash-tag">(held to 5:00 AM)</span>' : '') + '.';
+  }
+  qsa('input[name="vp-push"]').forEach(function (r) { r.addEventListener('change', calPreview); });
+  $('vp-cal-form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var c = pushChoice(), st = $('vp-cal-status');
+    say(st, 'Pushing…');
+    call('calendar.suspend', { choice: c }).then(function (res) {
+      say(st, (DEMO ? 'Demo: ' : '') + 'Next available is now ' + calUntilText(res.until) + '.', 'ok');
+      loadCalendar();
+    }).catch(function (err) { say(st, err.message, 'error'); });
+  });
+  $('vp-cal-resume').addEventListener('click', function () {
+    var st = $('vp-cal-status');
+    call('calendar.resume').then(function () { say(st, (DEMO ? 'Demo: ' : '') + 'Push cleared. Every open time can be booked.', 'ok'); loadCalendar(); })
+      .catch(function (err) { say(st, err.message, 'error'); });
+  });
+  $('vp-cal-chip').addEventListener('click', function () { selectTab($('tab-calendar')); });
+  setInterval(function () {
+    if (!me || rank(me.role) < 2) return;
+    renderCalChip();
+    if (!$('panel-calendar').hidden) calPreview();
+    if (calState && calState.until && new Date(calState.until) <= new Date() && !calState.expired) { calState.expired = true; loadCalendar(); }
+  }, 30000);
+
+  /* ======================================= ADMIN: everything on an applicant */
+  function openFull(bookingId, name) {
+    var dlg = $('vp-full');
+    $('vp-full-h').textContent = name || 'Applicant';
+    ['vp-full-record', 'vp-full-exams', 'vp-full-crew', 'vp-full-notes'].forEach(function (id) { $(id).innerHTML = ''; });
+    say($('vp-full-status'), 'Loading…');
+    if (!dlg.open) dlg.showModal();
+    call('applicant.full', { bookingId: bookingId || '', name: name || '' }).then(function (res) {
+      say($('vp-full-status'), '');
+      var rec = res.record || [];
+      $('vp-full-record').innerHTML = rec.length ? rec.map(function (f) {
+        return '<dt>' + esc(f[0]) + '</dt><dd>' + (esc(f[1]) || '<span class="dash-tag">blank</span>') + '</dd>';
+      }).join('') : '<dt>Booking</dt><dd>No booking found for this name. Walk-in or booked elsewhere.</dd>';
+      var ex = res.exams || [];
+      $('vp-full-exams').innerHTML = ex.length ? ex.map(function (r) {
+        return '<tr><td class="num">' + esc(r.date) + '</td><td class="vp-code-tag">' + esc(r.slot || '') + '</td><td>' + examBadges([r.exam]) + '</td>' +
+          '<td><span class="call">' + esc(r.ve || '—') + '</span><span class="vp-sub vp-code-tag">' + esc(r.room || '') + '</span></td>' +
+          '<td class="num">' + (r.elapsed == null ? '—' : fmtDur(r.elapsed)) + '</td>' +
+          '<td class="num">' + (r.score == null ? '—' : r.score + '/' + r.out) + '</td>' +
+          '<td>' + (r.passed === true ? pill('Pass', 'pass') : r.passed === false ? pill('Not passed', 'fail') : '—') + '</td>' +
+          '<td>' + esc(r.sq ? sqText(r.sq) : '—') + '</td><td class="num">' + esc(ageOut(r.age)) + '</td><td>' + esc(r.status) + '</td></tr>';
+      }).join('') : '<tr><td colspan="10"><p class="vp-empty">No exams recorded yet.</p></td></tr>';
+      var crew = res.crew || [];
+      $('vp-full-crew').innerHTML = crew.length ? crew.map(function (c) {
+        var ev = (c.events || []).map(function (x) { return 'left ' + utcTime(x.out) + 'Z' + (x.back ? ', back ' + utcTime(x.back) + 'Z' : ''); }).join('; ');
+        return '<li><strong class="call">' + esc(c.call) + '</strong> ' + esc(c.name || '') + ' · ' + esc(c.func || '—') + (c.sign ? ' · SIGN' : '') +
+          ' · ' + esc(c.room || '') + (c.date ? ' · ' + esc(c.date) : '') + (ev ? ' · <span class="vp-left">' + esc(ev) + '</span>' : '') + '</li>';
+      }).join('') : '<li class="vp-empty">No VEs recorded.</li>';
+      $('vp-full-notes').innerHTML = obsHtml(res.notes || []);
+    }).catch(function (err) { say($('vp-full-status'), err.message, 'error'); });
+  }
+  $('vp-full-close').addEventListener('click', function () { $('vp-full').close(); });
+  $('vp-info-full').addEventListener('click', function () { openFull(ws.bookingId, el.applicant.value.trim()); });
+  $('vp-crew-full').addEventListener('click', function () { if (crewRow) openFull(crewRow.bookingId, crewRow.applicant); });
+
+  /* ========================================================= Activity Log */
+  var activity = [];
+  $('vp-act-from').value = centralDate();
+  $('vp-act-to').value = centralDate();
+  function loadActivity() {
+    var sync = $('vp-act-sync');
+    say(sync, 'Loading…');
+    return call('activity.list', { from: $('vp-act-from').value, to: $('vp-act-to').value }).then(function (res) {
+      activity = res.log || [];
+      var ves = {};
+      activity.forEach(function (x) { ves[x.call] = x.name; });
+      var sel = $('vp-act-ve'), keep = sel.value;
+      fillSelect(sel, Object.keys(ves).sort().map(function (c) { return [c, c + ' ' + (ves[c] || '')]; }), 'Everyone');
+      sel.value = keep;
+      renderActivity();
+      say(sync, 'Updated ' + new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }), 'ok');
+    }).catch(function (err) { say(sync, err.message, 'error'); });
+  }
+  function activityRows() {
+    var ve = $('vp-act-ve').value, q = $('vp-act-q').value.trim().toLowerCase();
+    return activity.filter(function (x) {
+      if (ve && x.call !== ve) return false;
+      if (q && [x.call, x.name, x.role, x.what, x.details].join(' ').toLowerCase().indexOf(q) < 0) return false;
+      return true;
+    });
+  }
+  function renderActivity() {
+    var rows = activityRows();
+    $('vp-act-tag').textContent = rows.length + ' of ' + activity.length + ' entries';
+    $('vp-act-body').innerHTML = rows.length ? rows.map(function (x) {
+      var when = new Date(x.at).toLocaleString('en-US', { timeZone: CENTRAL, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' });
+      return '<tr><td data-label="When" class="num">' + esc(when) + '</td>' +
+        '<td data-label="VE"><span class="call">' + esc(x.call) + '</span><span class="vp-sub">' + esc(x.name || '') + '</span></td>' +
+        '<td data-label="Role">' + roleBadge(x.role || 'VE') + '</td>' +
+        '<td data-label="What"><strong>' + esc(x.what || x.action) + '</strong></td>' +
+        '<td data-label="Details">' + esc(x.details || '') + '</td></tr>';
+    }).join('') : '<tr><td colspan="5"><p class="vp-empty">Nothing recorded for these dates.</p></td></tr>';
+  }
+  ['vp-act-from', 'vp-act-to'].forEach(function (id) { $(id).addEventListener('change', loadActivity); });
+  $('vp-act-ve').addEventListener('change', renderActivity);
+  $('vp-act-q').addEventListener('input', renderActivity);
+  $('vp-act-refresh').addEventListener('click', loadActivity);
+  $('vp-act-export').addEventListener('click', function () {
+    var rows = [['When (UTC)', 'Call sign', 'Name', 'Role', 'Action', 'What', 'Details']];
+    activityRows().forEach(function (x) { rows.push([x.at, x.call, x.name, x.role, x.action, x.what, x.details]); });
+    download('PARC-activity-' + $('vp-act-from').value + '-to-' + $('vp-act-to').value + '.csv', csv(rows), 'text/csv');
+  });
+
+  /* ----------------------------------------------------------------- start */
+  setInterval(tick, 1000);
+  tick();
+  if (DEMO || token) {
+    call('me').then(function (res) { me = res.user; showSignedIn(); flush(); })
+      .catch(function (err) { if (err.code !== 'auth') showSignIn(err.message); });
+  } else {
+    showSignIn();
+  }
+})();
