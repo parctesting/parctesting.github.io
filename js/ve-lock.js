@@ -153,9 +153,9 @@
     try { framed = window.self !== window.top; } catch (e) { framed = true; }
     if (framed) {
       doc.documentElement.className += ' ve-framed';
-      /* The scripts' Special Links menu points at the dashboard; inside the
-         dashboard's own reader that would nest the dashboard in itself. */
-      var dl = doc.querySelectorAll('a[href="ve-dashboard.html"]');
+      /* The scripts' button to the VE Portal (formerly the dashboard): inside
+         the portal's own reader it would nest the portal in itself. */
+      var dl = doc.querySelectorAll('a[href="ve-dashboard.html"], a[href="ve-portal.html"]');
       for (var d = 0; d < dl.length; d++) dl[d].parentNode.removeChild(dl[d]);
     }
 
