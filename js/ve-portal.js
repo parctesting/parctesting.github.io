@@ -1,14 +1,19 @@
 /**
  * PARC VE Portal (pages/ve-portal.html)
  *
- * One page, three levels:
+ * One page, four levels (Overlord is above Admin; roles follow the PARC
+ * Telegram chats, see ve_portal.gs):
  *   VE         session workspace: stopwatch, score, notes, reader scripts.
  *              Starting the stopwatch and saving a result are reported to
  *              the Team Lead.
  *   Team Lead  + Session Board (every applicant's time, score and result for a
  *              session, with flags and a Verify step) and the PARC Phonebook.
  *   Admin      + VE Manifest (add, edit, deactivate VEs, roles, PINs,
- *              accreditation dates) and VE Page-Out.
+ *              accreditation dates, exceptions) and VE Page-Out.
+ *
+ * An applicant's FRN and PIN: Team Leads and up see them on the schedule. A
+ * VE gets them only for the applicant they Load (exam.ids, today's bookings
+ * only, every lookup logged).
  *
  * Data goes through one function, call(action, data). With data-api set on
  * <main> it posts to the Google Apps Script web app (apps-script/Code.gs),
@@ -36,7 +41,7 @@
 
   var API = (main.getAttribute('data-api') || '').trim();
   var DEMO = !API;
-  var ROLES = ['VE', 'Team Lead', 'Admin'];
+  var ROLES = ['VE', 'Team Lead', 'Admin', 'Overlord'];
   var EXAMS = {
     KT: { name: 'Technician', out: 35, pass: 26 },
     AG: { name: 'General', out: 35, pass: 26 },
@@ -217,7 +222,7 @@
   /* ===================================================== Activity Log (shared) */
   // Every change is recorded with the VE who made it. The server does this for
   // the live portal; the demo keeps the same log in this browser.
-  var READ_ONLY = { 'me': 1, 'schedule.list': 1, 'results.list': 1, 'phonebook.list': 1, 'manifest.list': 1, 'pageout.list': 1,
+  var READ_ONLY = { 'me': 1, 'profile.get': 1, 'history.list': 1, 'schedule.list': 1, 'results.list': 1, 'phonebook.list': 1, 'manifest.list': 1, 'pageout.list': 1,
     'session.roster': 1, 'exam.crew': 1, 'obs.list': 1, 'calendar.status': 1, 'replacement.list': 1, 'retest.list': 1, 'activity.list': 1 };
   function auditText(a, r) {
     var rec = r.rec || {}, v = r.ve || {}, p = r.pageout || {}, sq = function (x) { return String(x || '').replace(/^OTHER:/, ''); };
@@ -236,7 +241,10 @@
       case 'alert.needves':   return ['Sent /needves', [r.date, r.slot].filter(Boolean).join(' ')];
       case 'calendar.suspend': return ['Pushed next available', r.choice === 'day' ? 'DAY' : r.choice + ' h'];
       case 'calendar.resume': return ['Cleared next available push', ''];
-      case 'manifest.save':   return [r.originalCall ? 'Edited VE' : 'Added VE to manifest', [v.call, v.name, v.role, v.status, r.pin ? 'PIN changed' : ''].filter(Boolean).join(' · ')];
+      case 'manifest.save':   return [r.originalCall ? 'Edited VE' : 'Added VE to manifest', [v.call, v.name, v.role, v.status, v.exception ? 'Exception' : '', r.pin ? 'PIN changed' : ''].filter(Boolean).join(' · ')];
+      case 'manifest.sendpin': return ['Emailed new PIN', String(r.call || '').toUpperCase()];
+      case 'profile.save':    return ['Edited own profile', ['tz', 'telegram'].filter(function (k) { return r[k] != null; }).concat(r.notify ? ['notifications'] : []).join(', ')];
+      case 'exam.ids':        return ['Opened FRN and PIN', (r.applicant || '') + ' · booking ' + r.bookingId];
       case 'pageout.send':    return ['Sent page-out', [p.date, p.time, 'need ' + p.need, (p.recipients || []).length + ' VEs', (p.channels || []).join('/')].join(' · ')];
       case 'replacement.create': return ['Created REPLACEMENT exam', r.forName];
       case 'replacement.cancel': return ['Canceled REPLACEMENT exam', r.id];
@@ -289,7 +297,7 @@
   }
 
   /* ---------------------------------------------- demo backend (no server) */
-  var DEMO_USERS = { 'VE': 'KD0XAD', 'Team Lead': 'KD0XAB', 'Admin': 'KD0XAA' };
+  var DEMO_USERS = { 'VE': 'KD0XAD', 'Team Lead': 'KD0XAB', 'Admin': 'KD0XAK', 'Overlord': 'KD0XAA' };
 
   function demoSeed() {
     var today = centralDate(), y = centralDate(new Date(Date.now() - 86400000));
@@ -299,10 +307,11 @@
     function ve(call, name, role, status, vecs, exp, tz, n) {
       return { call: call, name: name, role: role, status: status, vecs: vecs, expires: exp, tz: tz,
         phone: '(334) 555-01' + String(n).padStart(2, '0'), email: call.toLowerCase() + '@example.org',
-        telegram: '@' + call.toLowerCase(), notes: '', hasPin: status !== 'Candidate', added: past };
+        telegram: '@' + call.toLowerCase(), notes: '', hasPin: n !== 18, added: past, exception: '', onRoster: true, rosterVe: status !== 'Inactive' };
     }
     var manifest = [
-      ve('KD0XAA', 'Sample Admin', 'Admin', 'Active', ['ARRL', 'W5YI'], later, 'Central', 10),
+      ve('KD0XAA', 'Sample Overlord', 'Overlord', 'Active', ['ARRL', 'W5YI'], later, 'Central', 10),
+      ve('KD0XAK', 'Sample Admin', 'Admin', 'Active', ['ARRL'], later, 'Central', 20),
       ve('KD0XAB', 'Sample Lead One', 'Team Lead', 'Active', ['ARRL'], later, 'Central', 11),
       ve('KD0XAC', 'Sample Lead Two', 'Team Lead', 'Active', ['ARRL', 'GLAARG'], soon, 'Eastern', 12),
       ve('KD0XAD', 'Sample VE Dana', 'VE', 'Active', ['ARRL'], later, 'Central', 13),
@@ -310,7 +319,7 @@
       ve('KD0XAF', 'Sample VE Fran', 'VE', 'Active', ['W5YI'], past, 'Pacific', 15),
       ve('KD0XAG', 'Sample VE Gus', 'VE', 'Active', ['ARRL'], later, 'Central', 16),
       ve('KD0XAH', 'Sample VE Hana', 'VE', 'Active', ['ARRL', 'Laurel'], soon, 'Eastern', 17),
-      ve('KD0XAI', 'Sample VE Ian', 'VE', 'Candidate', [], '', 'Central', 18),
+      ve('KD0XAI', 'Sample VE Ian', 'VE', 'Active', [], '', 'Central', 18),
       ve('KD0XAJ', 'Sample VE Jo', 'VE', 'Inactive', ['ARRL'], past, 'Central', 19)
     ];
     manifest[5].notes = 'Renewal paperwork sent.';
@@ -410,11 +419,11 @@
     if (results[1]) obs.push({ key: results[1].bookingId, call: results[1].ve, name: 'Sample VE', at: results[1].started,
       text: 'Applicant asked to adjust the camera; resolved before question 1.' });
     return { manifest: manifest, results: results, pageouts: pageouts, bookings: bookings, sessionVes: sessionVes, crew: crew, obs: obs,
-      seededFor: today, v: 8 };
+      seededFor: today, v: 9 };
   }
   function demoDb() {
     var db = store.get(LS, 'vp-demo-db', null);
-    if (!db || db.seededFor !== centralDate() || db.v !== 8) { db = demoSeed(); store.set(LS, 'vp-demo-db', db); }
+    if (!db || db.seededFor !== centralDate() || db.v !== 9) { db = demoSeed(); store.set(LS, 'vp-demo-db', db); }
     return db;
   }
   function demoSave(db) { store.set(LS, 'vp-demo-db', db); }
@@ -439,14 +448,15 @@
   }
   function publicContact(v) {
     return { call: v.call, name: v.name, role: v.role, status: v.status, vecs: v.vecs, tz: v.tz,
-      phone: v.phone, email: v.email, telegram: v.telegram };
+      phone: v.phone, email: v.email, telegram: v.telegram, mobile: v.phone, home: '', hoip: '' };
   }
   function demo(action, d) {
     var db = demoDb();
     if (action === 'me' || action === 'signin') {
       var role = store.get(LS, 'vp-demo-role', 'VE');
       var u = db.manifest.filter(function (v) { return v.call === DEMO_USERS[role]; })[0];
-      return { ok: true, token: 'demo', user: { call: u.call, name: u.name, role: u.role } };
+      // In the demo the Overlord stands in for Gary and Collin, who alone may deactivate.
+      return { ok: true, token: 'demo', user: { call: u.call, name: u.name, role: u.role, canDeactivate: u.role === 'Overlord' } };
     }
     if (action === 'results.upsert') {
       var rec = Object.assign({}, d.rec, { ve: me.call });
@@ -468,7 +478,7 @@
       });
       list.sort(function (a, c) { return a.start < c.start ? -1 : 1; });
       return { ok: true, bookings: list.map(function (b) {
-        if (!lead) { delete b.phone; delete b.email; }   // applicant contact details: Team Lead and up
+        if (!lead) { delete b.phone; delete b.email; delete b.frn; delete b.pin; }   // Team Lead and up (a VE: exam.ids on Load)
         return b;
       }) };
     }
@@ -663,13 +673,64 @@
       demoNeed('Admin');
       return { ok: true, manifest: db.manifest.map(function (v) { return Object.assign({}, v, { sessions90: sessions90(db, v.call) }); }) };
     }
+    if (action === 'exam.ids') {
+      var eb = db.bookings.filter(function (b) { return b.id === d.bookingId; })[0];
+      if (!eb) throw new Error('That booking was not found.');
+      if (rank(me.role) < 1 && eb.date !== centralDate()) throw new Error('FRN and PIN open only for an applicant booked today.');
+      return { ok: true, frn: eb.frn, pin: eb.pin };
+    }
+    if (action === 'profile.get' || action === 'profile.save') {
+      var mine = db.manifest.filter(function (x) { return x.call === me.call; })[0];
+      if (action === 'profile.save') {
+        if (d.tz != null) mine.tz = d.tz;
+        if (d.telegram != null) mine.telegram = d.telegram && d.telegram[0] !== '@' ? '@' + d.telegram : d.telegram;
+        if (d.notify) mine.notify = d.notify;
+        demoSave(db);
+      }
+      return { ok: true, profile: { call: mine.call, name: mine.name, role: mine.role, status: mine.status, tz: mine.tz, telegram: mine.telegram,
+        email: mine.email, mobile: mine.phone, home: '', hoip: '', onRoster: true, telegramLinked: true,
+        notify: mine.notify || NOTIFY_DEFAULT, priorities: ['Routine', 'Soon', 'Urgent'] } };
+    }
+    if (action === 'history.list') {
+      demoNeed('Admin');
+      return { ok: true, history: (db.history || []).filter(function (x) { return x.call === d.call; }).reverse() };
+    }
+    if (action === 'manifest.sendpin') {
+      demoNeed('Admin');
+      var sp = db.manifest.filter(function (x) { return x.call === d.call; })[0];
+      if (!sp) throw new Error(d.call + ' is not on the manifest.');
+      if (sp.status === 'Inactive') throw new Error(d.call + ' is Inactive. Reactivate them first.');
+      sp.hasPin = true; demoSave(db);
+      return { ok: true, sentTo: sp.email.charAt(0) + '***@e***.org' };
+    }
     if (action === 'manifest.save') {
       demoNeed('Admin');
       var v = d.ve, j = db.manifest.findIndex(function (x) { return x.call === (d.originalCall || v.call); });
       if (!d.originalCall && j >= 0) throw new Error(v.call + ' is already on the manifest.');
-      if (d.originalCall === me.call && v.role !== 'Admin') throw new Error('You cannot remove your own Admin role.');
       var keep = j >= 0 ? db.manifest[j] : { added: centralDate(), hasPin: false };
+      var self = j >= 0 && keep.call === me.call, isOL = me.role === 'Overlord';
+      var deact = j >= 0 && v.status === 'Inactive' && keep.status !== 'Inactive';
+      if (self && deact) throw new Error('You cannot deactivate your own account.');
+      if (!isOL) {
+        if (self && (v.role !== keep.role || v.status !== keep.status)) throw new Error('You cannot change your own role or status.');
+        if (j >= 0 && !self && rank(keep.role) >= rank(me.role)) throw new Error('Only a higher role can edit a ' + keep.role + '.');
+        if (!self && v.role !== keep.role && rank(v.role) >= rank(me.role)) throw new Error('Only an Overlord can make someone ' + v.role + '.');
+        if (deact) throw new Error('Only an Overlord can deactivate a VE.');
+        if (keep.roleSetBy && v.role !== keep.role) throw new Error('An Overlord set this role; only an Overlord can change it.');
+      }
+      if (j >= 0 && keep.role === 'Overlord' && keep.status !== 'Inactive' && (v.role !== 'Overlord' || v.status === 'Inactive') &&
+          !db.manifest.some(function (x) { return x.call !== keep.call && x.role === 'Overlord' && x.status !== 'Inactive'; }))
+        throw new Error('That would leave no active Overlord.');
+      ['name', 'role', 'status', 'phone', 'email', 'notes'].forEach(function (f) {
+        if (j >= 0 && String(keep[f] || '') !== String(v[f] || ''))
+          (db.history = db.history || []).push({ at: new Date().toISOString(), call: v.call, field: f, old: keep[f] || '', 'new': v[f] || '', by: me.call });
+      });
       var next = Object.assign({}, keep, v);
+      if (v.status === 'Candidate') next.status = 'Active';
+      next.exception = v.exception ? keep.exception || me.call + ' ' + centralDate() : '';
+      delete next.roleFollowsChats;
+      if (isOL && v.roleFollowsChats === true) next.roleSetBy = '';
+      else if (isOL && (v.role !== (keep.role || 'VE') || (v.roleFollowsChats === false && !keep.roleSetBy))) next.roleSetBy = me.call + ' ' + centralDate();
       if (d.pin) next.hasPin = true;
       if (j >= 0) db.manifest[j] = next; else db.manifest.push(next);
       demoSave(db); return { ok: true };
@@ -702,7 +763,7 @@
     $('vp-signout').hidden = DEMO;
     var who = $('vp-who');
     who.hidden = false;
-    var cls = me.role === 'Admin' ? 'vp-role--admin' : me.role === 'Team Lead' ? 'vp-role--lead' : '';
+    var cls = me.role === 'Overlord' ? 'vp-role--overlord' : me.role === 'Admin' ? 'vp-role--admin' : me.role === 'Team Lead' ? 'vp-role--lead' : '';
     who.innerHTML = '<strong>' + esc(me.call) + '</strong> <span class="vp-role ' + cls + '">' + esc(me.role) + '</span>';
     document.querySelectorAll('[data-demo-role]').forEach(function (b) {
       b.setAttribute('aria-pressed', String(b.getAttribute('data-demo-role') === me.role));
@@ -789,6 +850,7 @@
     if (id === 'tab-pageout') { loadPageoutForm(); loadPageouts(); }
     if (id === 'tab-calendar') loadCalendar();
     if (id === 'tab-activity') loadActivity();
+    if (id === 'tab-profile') loadProfile();
   }
   tabs.forEach(function (t) {
     t.addEventListener('click', function () { selectTab(t); });
@@ -1311,7 +1373,9 @@
           (b.status === 'In progress' ? ' <span class="vp-mini-status">' + esc(b.ve === (me && me.call) ? 'you' : b.ve) + '</span>' : '') +
           '<span class="vp-sub">' + [b.callsign ? '<span class="mono">' + esc(b.callsign) + '</span>' : 'No call sign', esc(where)].filter(Boolean).join(' · ') + '</span></td>' +
         '<td data-label="Exam">' + (b.exams.length ? examBadges(b.exams) : '<span class="dash-tag">—</span>') + '</td>' +
-        '<td data-label="FRN · PIN" class="mono vp-col-x">' + esc(b.frn || '—') + '<span class="vp-sub">PIN ' + esc(b.pin || '—') + '</span></td>' +
+        '<td data-label="FRN · PIN" class="mono vp-col-x">' + (b.frn === undefined && b.pin === undefined && !b.replacement
+          ? '<span class="dash-tag">Shown on Load</span>'
+          : esc(b.frn || '—') + '<span class="vp-sub">PIN ' + esc(b.pin || '—') + '</span>') + '</td>' +
         '<td data-label="SQ · Age" class="vp-col-x">' + (b.sq ? esc(sqText(b.sq)) : '<span class="vp-sqtag is-needed">SQ Needed</span>') +
           '<span class="vp-sub mono">Age ' + esc(ageOut(b.age)) + '</span></td>' +
         '<td data-label="Status" class="vp-col-s">' + st + '</td>' +
@@ -1364,6 +1428,13 @@
     el.examRoom.value = el.myRoom.value; ws.examRoom = el.myRoom.value;
     syncExam(); saveWs(); renderMeta(); renderSchedule(); loadObs(); assignMe(); applyLayout();
     logEvent('load', 'Loaded applicant', b.name + ' · ' + x + ' · ' + sessionLabel(b.session) + ' ' + centralClock(b.start));
+    if (b.frn === undefined && b.pin === undefined && b.id && !b.replacement) {
+      // A VE: the FRN and PIN come only for the applicant being examined.
+      call('exam.ids', { bookingId: b.id, applicant: b.name }).then(function (res) {
+        if (ws.bookingId !== b.id || !ws.meta) return;
+        ws.meta.frn = res.frn; ws.meta.pin = res.pin; saveWs(); renderMeta();
+      }).catch(function (err) { say(el.status, 'FRN and PIN: ' + err.message, 'error'); });
+    }
     say(el.status, 'Loaded ' + b.name + ', ' + x + ' ' + EXAMS[x].name + ', ' + sessionLabel(b.session) + '.' +
       (b.exams.length > 1 ? ' Booked for ' + b.exams.join(', ') + ': save each element as its own exam.' : ''), 'ok');
   }
@@ -2167,11 +2238,55 @@
     else if (rank(me.role) >= 1) refreshBoardCount();
   }, 30000);
 
+  /* ========================================================= MY SETTINGS */
+  // Everyone's own time zone, Telegram username and notification settings
+  // (profile.get / profile.save). Contact details come from VE Roster.
+  var NOTIFY_DEFAULT = { telegram: 'all', email: 'all', sms: 'urgent', hoip: 'off' };
+  var NOTIFY_CHANNELS = [['telegram', 'Telegram'], ['email', 'Email'], ['sms', 'Text message'], ['hoip', 'HoIP call']];
+  var NOTIFY_CHOICES = [['all', 'All page-outs'], ['soon', 'Soon and Urgent'], ['urgent', 'Urgent only'], ['off', 'Off']];
+  function notifySummary(n) {
+    n = n || NOTIFY_DEFAULT;
+    var word = { all: 'All', soon: 'Soon and Urgent', urgent: 'Urgent only', off: 'Off' };
+    return NOTIFY_CHANNELS.map(function (c) { return c[1] + ': ' + (word[n[c[0]]] || word[NOTIFY_DEFAULT[c[0]]]); }).join(' · ');
+  }
+  function loadProfile() {
+    if (!$('vp-me-form')) return;
+    var st = $('vp-me-status');
+    call('profile.get').then(function (res) {
+      var p = res.profile || {};
+      $('vp-me-tag').textContent = p.call + ' · ' + p.role;
+      $('vp-me-facts').innerHTML = [['Name', p.name], ['Mobile (M)', p.mobile || '—'], ['Home (H)', p.home || '—'],
+        ['HoIP Ext', p.hoip || '—'], ['Email', p.email || '—']].map(function (f) {
+        return '<dt>' + esc(f[0]) + '</dt><dd>' + esc(f[1]) + '</dd>';
+      }).join('');
+      $('vp-me-tz').value = p.tz || 'Central';
+      $('vp-me-telegram').value = p.telegram || '';
+      var note = { telegram: p.telegramLinked ? '' : 'Open a private chat with the PARC bot to receive Telegram messages.',
+        email: p.email ? '' : 'No email address on the VE Roster.', sms: p.mobile ? '' : 'No mobile number on the VE Roster.',
+        hoip: p.hoip ? '' : 'No HoIP extension on the VE Roster.' };
+      $('vp-me-notify').innerHTML = NOTIFY_CHANNELS.map(function (c) {
+        var cur = (p.notify || NOTIFY_DEFAULT)[c[0]];
+        return '<div><label class="dash-label" for="vp-me-n-' + c[0] + '">' + c[1] + '</label>' +
+          '<select class="dash-input" id="vp-me-n-' + c[0] + '" data-channel="' + c[0] + '">' +
+          NOTIFY_CHOICES.map(function (o) { return '<option value="' + o[0] + '"' + (o[0] === cur ? ' selected' : '') + '>' + esc(o[1]) + '</option>'; }).join('') +
+          '</select>' + (note[c[0]] ? '<p class="dash-hint">' + esc(note[c[0]]) + '</p>' : '') + '</div>';
+      }).join('');
+    }).catch(function (err) { say(st, err.message, 'error'); });
+  }
+  if ($('vp-me-form')) $('vp-me-form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var st = $('vp-me-status'), n = {};
+    qsa('#vp-me-notify select').forEach(function (sel) { n[sel.getAttribute('data-channel')] = sel.value; });
+    say(st, 'Saving…');
+    call('profile.save', { tz: $('vp-me-tz').value, telegram: $('vp-me-telegram').value.trim(), notify: n })
+      .then(function () { say(st, 'Saved.', 'ok'); }).catch(function (err) { say(st, err.message, 'error'); });
+  });
+
   /* =================================================== TEAM LEAD: phonebook */
   var contacts = [];
   function loadPhonebook() {
     return call('phonebook.list').then(function (res) { contacts = res.contacts || []; renderPhonebook(); })
-      .catch(function (err) { $('vp-pb-body').innerHTML = '<tr><td colspan="9"><p class="vp-empty">' + esc(err.message) + '</p></td></tr>'; });
+      .catch(function (err) { $('vp-pb-body').innerHTML = '<tr><td colspan="11"><p class="vp-empty">' + esc(err.message) + '</p></td></tr>'; });
   }
   function pbRows() {
     var q = $('vp-pb-search').value.trim().toLowerCase(), role = $('vp-pb-role').value, inact = $('vp-pb-inactive').checked;
@@ -2183,7 +2298,7 @@
     }).sort(function (a, b) { return rank(b.role) - rank(a.role) || a.call.localeCompare(b.call); });
   }
   function roleBadge(r) {
-    return '<span class="vp-role' + (r === 'Admin' ? ' vp-role--admin' : r === 'Team Lead' ? ' vp-role--lead' : '') + '">' + esc(r) + '</span>';
+    return '<span class="vp-role' + (r === 'Overlord' ? ' vp-role--overlord' : r === 'Admin' ? ' vp-role--admin' : r === 'Team Lead' ? ' vp-role--lead' : '') + '">' + esc(r) + '</span>';
   }
   function statusPill(s) { return pill(s, s === 'Active' ? 'active' : s === 'Candidate' ? 'candidate' : 'inactive'); }
   function renderPhonebook() {
@@ -2196,12 +2311,20 @@
         '<td data-label="Name">' + esc(c.name) + '</td>' +
         '<td data-label="Role">' + roleBadge(c.role) + '</td>' +
         '<td data-label="VECs">' + esc((c.vecs || []).join(', ') || '—') + '</td>' +
-        '<td data-label="Phone">' + (c.phone ? '<a href="tel:' + esc(c.phone.replace(/[^\d+]/g, '')) + '">' + esc(c.phone) + '</a>' : '—') + '</td>' +
+        '<td data-label="Mobile (M)">' + telLink(c.mobile, 'M') + '</td>' +
+        '<td data-label="Home (H)">' + telLink(c.home, 'H') + '</td>' +
+        '<td data-label="HoIP Ext" class="mono">' + esc(c.hoip || '—') + '</td>' +
         '<td data-label="Email">' + (c.email ? '<a href="mailto:' + esc(c.email) + '">' + esc(c.email) + '</a>' : '—') + '</td>' +
         '<td data-label="Telegram">' + (tg ? '<a href="https://t.me/' + esc(encodeURIComponent(tg)) + '" target="_blank" rel="noopener">@' + esc(tg) + '</a>' : '—') + '</td>' +
         '<td data-label="Time zone">' + esc(c.tz || '') + '</td>' +
         '<td data-label="Status">' + statusPill(c.status) + '</td></tr>';
-    }).join('') : '<tr><td colspan="9"><p class="vp-empty">No VEs match.</p></td></tr>';
+    }).join('') : '<tr><td colspan="11"><p class="vp-empty">No VEs match.</p></td></tr>';
+  }
+  /** "M (251) 555-0100", dialable; a cell with two numbers links the first. */
+  function telLink(num, label) {
+    if (!num) return '—';
+    var m = /\+?[\d(][\d\s().-]{8,}\d/.exec(num), dial = m ? m[0].replace(/[^\d+]/g, '') : '';
+    return '<span class="dash-tag">' + label + '</span> ' + (dial ? '<a href="tel:' + esc(dial) + '">' + esc(num) + '</a>' : esc(num));
   }
   ['vp-pb-search', 'vp-pb-role', 'vp-pb-inactive'].forEach(function (id) {
     $(id).addEventListener('input', renderPhonebook); $(id).addEventListener('change', renderPhonebook);
@@ -2209,7 +2332,7 @@
   $('vp-pb-copy').addEventListener('click', function (e) {
     var b = e.currentTarget;
     var text = pbRows().map(function (c) {
-      return [c.call, c.name, c.role, c.phone, c.email, c.telegram].filter(Boolean).join(' | ');
+      return [c.call, c.name, c.role, c.mobile ? 'M ' + c.mobile : '', c.home ? 'H ' + c.home : '', c.hoip ? 'HoIP ' + c.hoip : '', c.email, c.telegram].filter(Boolean).join(' | ');
     }).join('\n');
     copyText(text).then(function () { b.textContent = 'Copied'; setTimeout(function () { b.textContent = 'Copy Visible Contacts'; }, 1500); });
   });
@@ -2237,6 +2360,7 @@
   }
   function renderManifest() {
     var q = $('vp-man-search').value.trim().toLowerCase(), st = $('vp-man-status').value;
+    var isOL = me.role === 'Overlord';
     var cnt = function (fn) { return manifest.filter(fn).length; };
     var live = function (v) { return v.status !== 'Inactive'; };
     var expiring = cnt(function (v) { return live(v) && v.expires && daysUntil(v.expires) >= 0 && daysUntil(v.expires) <= 60; });
@@ -2248,7 +2372,8 @@
       tile('Active VEs', cnt(function (v) { return v.status === 'Active'; }), 'ok') +
       tile('Team Leads', cnt(function (v) { return live(v) && v.role === 'Team Lead'; })) +
       tile('Admins', cnt(function (v) { return live(v) && v.role === 'Admin'; })) +
-      tile('Candidates', cnt(function (v) { return v.status === 'Candidate'; })) +
+      tile('Overlords', cnt(function (v) { return live(v) && v.role === 'Overlord'; })) +
+      tile('Exceptions', cnt(function (v) { return live(v) && v.exception; })) +
       tile('Expiring ≤ 60 days', expiring, expiring ? 'alert' : '') +
       tile('Expired', expired, expired ? 'alert' : '') +
       tile('No PIN', cnt(function (v) { return live(v) && !v.hasPin; }));
@@ -2266,14 +2391,20 @@
       return '<tr class="' + (inactive ? 'is-inactive' : '') + '">' +
         '<td data-label="Call sign" class="call">' + esc(v.call) + '</td>' +
         '<td data-label="Name">' + esc(v.name) + (v.notes ? ' <span class="dash-tag" title="' + esc(v.notes) + '">📝</span>' : '') + '</td>' +
-        '<td data-label="Role">' + roleBadge(v.role) + '</td>' +
-        '<td data-label="Status">' + statusPill(v.status) + '</td>' +
+        '<td data-label="Role">' + roleBadge(v.role) +
+          (v.roleSetBy ? ' <span class="dash-tag" title="Set by hand by ' + esc(v.roleSetBy) + '; the Telegram chats do not change it">Set by hand</span>' : '') + '</td>' +
+        '<td data-label="Status">' + statusPill(v.status) +
+          (v.exception ? ' <span class="dash-tag" title="Kept active whatever VE Roster says. Granted by ' + esc(v.exception) + '">Exception</span>' : '') + '</td>' +
         '<td data-label="VECs">' + esc((v.vecs || []).join(', ') || '—') + '</td>' +
         '<td data-label="Expires">' + expiryCell(v) + '</td>' +
         '<td data-label="Sessions" class="num">' + (v.sessions90 || 0) + '</td>' +
         '<td data-label="PIN">' + (v.hasPin ? pill('Set', 'yes') : pill('Not set', 'pending')) + '</td>' +
-        '<td class="actions"><button type="button" class="btn" data-edit="' + esc(v.call) + '">Edit</button> ' +
-        '<button type="button" class="btn" data-toggle="' + esc(v.call) + '">' + (inactive ? 'Reactivate' : 'Deactivate') + '</button></td></tr>';
+        // What the server allows: an Overlord edits anyone; others edit themselves or a lower role.
+        // Deactivating is for Overlords only, never their own account; reactivating is open to Admins.
+        '<td class="actions">' + (v.call === me.call || isOL || rank(v.role) < rank(me.role)
+          ? '<button type="button" class="btn" data-edit="' + esc(v.call) + '">Edit</button> ' : '') +
+        (v.call !== me.call && (isOL || rank(v.role) < rank(me.role)) && (inactive || me.canDeactivate)
+          ? '<button type="button" class="btn" data-toggle="' + esc(v.call) + '">' + (inactive ? 'Reactivate' : 'Deactivate') + '</button>' : '') + '</td></tr>';
     }).join('') : '<tr><td colspan="9"><p class="vp-empty">No VEs match.</p></td></tr>';
   }
   $('vp-man-search').addEventListener('input', renderManifest);
@@ -2296,11 +2427,49 @@
     $('vp-ve-notes').value = v ? v.notes || '' : '';
     $('vp-ve-pin').value = '';
     $('vp-ve-pin').placeholder = v && v.hasPin ? 'PIN is set' : 'Required to sign in';
+    // Newer controls (ve-portal.html in VE_Scripts); the dialog works without them.
+    var exc = $('vp-ve-exception'), sendPin = $('vp-ve-sendpin'), note = $('vp-ve-roster-note');
+    if (exc) {
+      exc.checked = !!(v && v.exception);
+      $('vp-ve-exception-row').hidden = false;
+      $('vp-ve-exception-by').textContent = v && v.exception ? ' Granted by ' + v.exception + '.' : '';
+    }
+    if (sendPin) sendPin.hidden = !(v && v.status !== 'Inactive');
+    if ($('vp-ve-history')) $('vp-ve-history').hidden = !v;
+    if ($('vp-ve-notify-note')) {
+      $('vp-ve-notify-note').hidden = !v;
+      $('vp-ve-notify-note').textContent = v ? 'Notifications (set by the VE in My Settings): ' + notifySummary(v.notify) : '';
+    }
+    // An Overlord can set any role, their own included (the server keeps one active Overlord).
+    // Others: only below their own, never their own, and not a role an Overlord set by hand.
+    var self = !!(v && v.call === me.call), isOL = me.role === 'Overlord';
+    Array.prototype.forEach.call($('vp-ve-role').options, function (o) {
+      o.disabled = !isOL && !(v && o.value === v.role) && rank(o.value) >= rank(me.role);
+      o.hidden = !isOL && o.value === 'Overlord' && !(v && v.role === 'Overlord');
+    });
+    $('vp-ve-role').disabled = !isOL && (self || !!(v && (v.roleFromChats || v.roleSetBy)));
+    if ($('vp-ve-role-note')) $('vp-ve-role-note').hidden = isOL || !(v && v.roleFromChats && !v.roleSetBy);
+    var rc = $('vp-ve-rolechat');
+    if (rc) {
+      $('vp-ve-rolechat-row').hidden = !isOL;
+      rc.checked = !(v && v.roleSetBy);
+      $('vp-ve-rolechat-by').textContent = v && v.roleSetBy ? ' Set by hand by ' + v.roleSetBy + '.' : '';
+    }
+    $('vp-ve-status').disabled = self;
+    Array.prototype.forEach.call($('vp-ve-status').options, function (o) {
+      if (o.value === 'Inactive') o.disabled = !(me.canDeactivate || (v && v.status === 'Inactive'));
+    });
+    var fromRoster = !!(v && v.onRoster);
+    if (note) note.hidden = !fromRoster;
+    ['vp-ve-phone', 'vp-ve-email', 'vp-ve-expires'].forEach(function (id) { $(id).readOnly = fromRoster; });
+    document.querySelectorAll('input[name="vp-ve-vec"]').forEach(function (c) { c.disabled = fromRoster && c.value !== 'GLAARG'; });
     say($('vp-ve-status-msg'), '');
     veDlg.showModal();
     $(v ? 'vp-ve-name' : 'vp-ve-call').focus();
   }
   $('vp-man-add').addEventListener('click', function () { openVe(null); });
+  // Changing the role by hand takes it off the chats; the Overlord can tick the box again.
+  $('vp-ve-role').addEventListener('change', function () { if ($('vp-ve-rolechat')) $('vp-ve-rolechat').checked = false; });
   $('vp-ve-cancel').addEventListener('click', function () { veDlg.close(); });
   $('vp-man-body').addEventListener('click', function (e) {
     var b = e.target.closest('button'); if (!b) return;
@@ -2308,14 +2477,18 @@
     var v = manifest.filter(function (x) { return x.call === c; })[0]; if (!v) return;
     if (b.hasAttribute('data-edit')) { openVe(v); return; }
     var to = v.status === 'Inactive' ? 'Active' : 'Inactive';
+    // VE Roster does not count them as a VE: the hourly update would undo a plain Reactivate.
+    var needsException = to === 'Active' && v.rosterVe === false && !v.exception && v.role === 'VE';
     ask(to === 'Inactive' ? 'Deactivate ' + v.call + '?' : 'Reactivate ' + v.call + '?',
       to === 'Inactive'
         ? '<p>' + esc(v.name) + ' will no longer be able to sign in, will drop off page-outs, and will show as inactive in the phonebook. Their past results are kept.</p>'
-        : '<p>' + esc(v.name) + ' will be able to sign in again and will receive page-outs.</p>',
-      to === 'Inactive' ? 'Deactivate' : 'Reactivate'
+        : '<p>' + esc(v.name) + ' will be able to sign in again and will receive page-outs.</p>' +
+          (needsException ? '<p>The VE Roster does not list ' + esc(v.call) + ' as an active, credentialed VE, so they are reactivated with an Exception. ' +
+            'The hourly update from VE Roster then leaves them active until an Admin removes the Exception.</p>' : ''),
+      to === 'Inactive' ? 'Deactivate' : needsException ? 'Reactivate with Exception' : 'Reactivate'
     ).then(function (ok) {
       if (!ok) return;
-      call('manifest.save', { originalCall: v.call, ve: Object.assign({}, v, { status: to }) }).then(loadManifest)
+      call('manifest.save', { originalCall: v.call, ve: Object.assign({}, v, { status: to, exception: needsException || !!v.exception }) }).then(loadManifest)
         .catch(function (err) { ask('Could not save', '<p>' + esc(err.message) + '</p>', 'Close', true); });
     });
   });
@@ -2334,17 +2507,47 @@
       call: callSign, name: $('vp-ve-name').value.trim(), role: $('vp-ve-role').value, status: $('vp-ve-status').value,
       vecs: Array.prototype.map.call(document.querySelectorAll('input[name="vp-ve-vec"]:checked'), function (c) { return c.value; }),
       expires: $('vp-ve-expires').value, tz: $('vp-ve-tz').value, phone: $('vp-ve-phone').value.trim(),
-      email: email, telegram: tg && tg[0] !== '@' ? '@' + tg : tg, notes: $('vp-ve-notes').value.trim()
+      email: email, telegram: tg && tg[0] !== '@' ? '@' + tg : tg, notes: $('vp-ve-notes').value.trim(),
+      exception: !!($('vp-ve-exception') && $('vp-ve-exception').checked)
     };
+    if (me.role === 'Overlord' && $('vp-ve-rolechat') && !$('vp-ve-rolechat-row').hidden) ve.roleFollowsChats = $('vp-ve-rolechat').checked;
     say(msg, 'Saving…');
     call('manifest.save', { originalCall: editing, ve: ve, pin: pin || null }).then(function () {
       veDlg.close(); loadManifest();
     }).catch(function (err) { say(msg, err.message, 'error'); });
   });
+  if ($('vp-ve-history')) $('vp-ve-history').addEventListener('click', function () {
+    var c = editing; if (!c) return;
+    call('history.list', { call: c }).then(function (res) {
+      var h = res.history || [];
+      var when = function (t) { var d = new Date(t); return isNaN(d) ? esc(t) : esc(d.toLocaleString()); };
+      ask('Profile History: ' + c, h.length
+        ? '<div class="vp-table-wrap"><table class="vp-table"><thead><tr><th scope="col">When</th><th scope="col">Field</th>' +
+          '<th scope="col">Before</th><th scope="col">After</th><th scope="col">By</th></tr></thead><tbody>' +
+          h.map(function (x) {
+            return '<tr><td>' + when(x.at) + '</td><td>' + esc(x.field) + '</td><td>' + esc(x.old || '—') + '</td><td>' +
+              esc(x['new'] || '—') + '</td><td>' + esc(x.by) + '</td></tr>';
+          }).join('') + '</tbody></table></div>'
+        : '<p>No changes recorded for ' + esc(c) + ' yet.</p>', 'Close', true);
+    }).catch(function (err) { say($('vp-ve-status-msg'), err.message, 'error'); });
+  });
+  if ($('vp-ve-sendpin')) $('vp-ve-sendpin').addEventListener('click', function () {
+    var c = editing, msg = $('vp-ve-status-msg'); if (!c) return;
+    ask('Email a new PIN to ' + c + '?',
+      '<p>A new PIN is made and emailed to the address on the VE Roster (or, for someone not on VE Roster, the email on this manifest). ' +
+      'Their current PIN stops working. No one else sees the new PIN.</p>', 'Email New PIN'
+    ).then(function (ok) {
+      if (!ok) return;
+      say(msg, 'Sending…');
+      call('manifest.sendpin', { call: c }).then(function (res) {
+        say(msg, 'A new PIN was emailed to ' + c + ' at ' + res.sentTo + '.', 'ok'); loadManifest();
+      }).catch(function (err) { say(msg, err.message, 'error'); });
+    });
+  });
   $('vp-man-export').addEventListener('click', function () {
-    var rows = [['Call sign', 'Name', 'Role', 'Status', 'VECs', 'Accreditation expires', 'Time zone', 'Phone', 'Email', 'Telegram', 'Sessions (90 days)', 'PIN set', 'Notes']];
+    var rows = [['Call sign', 'Name', 'Role', 'Status', 'Exception', 'VECs', 'Accreditation expires', 'Time zone', 'Phone', 'Email', 'Telegram', 'Sessions (90 days)', 'PIN set', 'Notes']];
     manifest.forEach(function (v) {
-      rows.push([v.call, v.name, v.role, v.status, (v.vecs || []).join('; '), v.expires, v.tz, v.phone, v.email, v.telegram, v.sessions90 || 0, v.hasPin ? 'Yes' : 'No', v.notes]);
+      rows.push([v.call, v.name, v.role, v.status, v.exception || '', (v.vecs || []).join('; '), v.expires, v.tz, v.phone, v.email, v.telegram, v.sessions90 || 0, v.hasPin ? 'Yes' : 'No', v.notes]);
     });
     download('PARC-VE-manifest-' + centralDate() + '.csv', csv(rows), 'text/csv');
   });
@@ -2420,7 +2623,8 @@
     if (!ch.length) { say(st, 'Choose at least one channel.', 'error'); return; }
     say(st, '');
     ask('Send this page-out?',
-      '<p>To <strong>' + r.length + ' VE' + (r.length === 1 ? '' : 's') + '</strong> by ' + esc(ch.join(', ').replace('sms', 'text')) + '. Messages cannot be recalled once sent.</p>' +
+      '<p>To <strong>' + r.length + ' VE' + (r.length === 1 ? '' : 's') + '</strong> by ' + esc(ch.join(', ').replace('sms', 'text').replace('hoip', 'HoIP call')) +
+        ', on whichever of these each VE accepts for ' + esc($('vp-po-urgency').value) + ' page-outs. Messages cannot be recalled once sent.</p>' +
       '<p class="vp-preview">' + esc(poMessage()) + '</p>', 'Send Page-Out'
     ).then(function (ok) {
       if (!ok) return;
@@ -2433,7 +2637,8 @@
       } }).then(function (res) {
         $('vp-po-send').disabled = false;
         say(st, (DEMO ? 'Demo: not actually sent. ' : '') + 'Page-out sent to ' + res.delivered + ' VE' + (res.delivered === 1 ? '' : 's') +
-          (res.skipped && res.skipped.length ? '. Not reached: ' + res.skipped.join(', ') : '.'), 'ok');
+          (res.skipped && res.skipped.length ? '. Not reached: ' + res.skipped.join(', ') : '.') +
+          (res.byPreference && res.byPreference.length ? ' By their own notification settings: ' + res.byPreference.join(', ') + '.' : ''), 'ok');
         loadPageouts();
       }).catch(function (err) { $('vp-po-send').disabled = false; say(st, err.message, 'error'); });
     });

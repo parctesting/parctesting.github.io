@@ -467,3 +467,5 @@
 /* ======================= Activity Log ====================================== */
 .vp-act-wrap { max-height: calc(100vh - 16rem); overflow: auto; }
 #vp-act-body td[data-label="Details"] { overflow-wrap: anywhere; min-width: 16rem; }
+.vp-role--overlord { border-color: var(--parc-red); color: #fff; background: var(--parc-red); }
+.vp-check-line { display: block; margin-top: var(--sp-3); }
