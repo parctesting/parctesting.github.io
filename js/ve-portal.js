@@ -458,8 +458,18 @@
       // In the demo the Overlord stands in for Gary and Collin, who alone may deactivate.
       return { ok: true, token: 'demo', user: { call: u.call, name: u.name, role: u.role, canDeactivate: u.role === 'Overlord' } };
     }
+    if (action === 'results.drop') {
+      var di = db.results.findIndex(function (r) { return r.id === d.id; });
+      if (di >= 0) {
+        var dr = db.results[di];
+        if (dr.ve !== me.call || dr.status !== 'In progress' || dr.score != null) throw new Error('Only your own unstarted record can be removed.');
+        db.results.splice(di, 1); demoSave(db);
+      }
+      return { ok: true };
+    }
     if (action === 'results.upsert') {
-      var rec = Object.assign({}, d.rec, { ve: me.call });
+      var rec = Object.assign({}, d.rec, { ve: me.call, timeBy: d.rec.timeTyped ? me.call : '' });
+      delete rec.timeTyped;
       var i = db.results.findIndex(function (r) { return r.id === rec.id; });
       if (i >= 0) {
         if (db.results[i].ve !== me.call && rank(me.role) < 1) throw new Error('That result belongs to another VE.');
@@ -494,13 +504,29 @@
         var keys = {};
         db.bookings.forEach(function (b) { if (b.date === d.date && b.session === d.slot) keys[b.id] = 1; });
         return Object.assign({ name: veName(x.call), exams: db.crew.filter(function (c) { return c.call === x.call && keys[c.key]; }).length }, x);
-      }) };
+      }), examtools: d.slot === 'SP' ? null : {
+        // Demo: two VEs on the ExamTools session who never checked in, plus everyone who did.
+        calls: db.sessionVes.filter(function (x) { return x.date === d.date && x.slot === d.slot; }).map(function (x) { return x.call; }).slice(1).concat(['KD0XAE', 'KD0XAJ']),
+        updated: new Date().toISOString(), session: 'demo' } };
     }
     if (action === 'session.addve') {
       demoNeed('Team Lead');
-      if (db.sessionVes.some(function (x) { return x.date === d.date && x.slot === d.slot && x.call === d.call; })) throw new Error(d.call + ' is already in this session.');
-      db.sessionVes.push({ date: d.date, slot: d.slot, call: d.call, func: '', room: '', checkin: new Date().toISOString(), addedBy: me.call });
+      var had = db.sessionVes.filter(function (x) { return x.date === d.date && x.slot === d.slot && x.call === d.call; })[0];
+      if (had && !had.absent) throw new Error(d.call + ' is already in this session.');
+      if (had) had.absent = '';
+      else db.sessionVes.push({ date: d.date, slot: d.slot, call: d.call, func: '', room: '', checkin: new Date().toISOString(), addedBy: me.call });
       demoSave(db); return { ok: true, unknown: !veName(d.call) };
+    }
+    if (action === 'session.attend') {
+      demoNeed('Team Lead');
+      var call0 = String(d.call || '').toUpperCase();
+      var sv = db.sessionVes.filter(function (x) { return x.date === d.date && x.slot === d.slot && x.call === call0; })[0];
+      if (!sv && d.state === 'present' && !db.manifest.some(function (m) { return m.call === call0 && m.status !== 'Inactive'; }))
+        throw new Error(call0 + ' is not an active VE on the Manifest. Use /addve for someone new.');
+      if (!sv) { sv = { date: d.date, slot: d.slot, call: call0, func: '', room: '', checkin: '', addedBy: me.call }; db.sessionVes.push(sv); }
+      sv.absent = d.state === 'absent' ? me.call + ' ' + new Date().toISOString() : '';
+      if (d.state === 'present' && !sv.checkin) sv.checkin = new Date().toISOString();
+      demoSave(db); return { ok: true };
     }
     if (action === 'session.removeve') {
       demoNeed('Admin');
@@ -663,7 +689,9 @@
           else { r.status = 'Verified'; r.verifiedBy = me.call; r.verifiedAt = new Date().toISOString(); }
         }
       });
-      demoSave(db); return { ok: true };
+      var vr = db.results.filter(function (r) { return r.id === d.id; })[0], pub = [];
+      if (vr && !d.undo && !vr.published) { vr.published = true; pub = ['Demo: would post to the ' + vr.slot + ' chat and fill the APL and PARC day sheets']; }
+      demoSave(db); return { ok: true, published: pub };
     }
     if (action === 'phonebook.list') {
       demoNeed('Team Lead');
@@ -1013,14 +1041,41 @@
     el.swState.textContent = running ? 'Running' : e > 0 ? 'Paused' : 'Ready';
     el.swToggle.textContent = running ? 'Pause' : e > 0 ? 'Resume' : 'Start Stopwatch';
     el.swReset.disabled = running || e === 0;
+    if ($('dash-sw-set')) { $('dash-sw-set').disabled = running; $('dash-sw-apply').disabled = running; }
   }
+  /** "12:30", "1:02:05" or whole minutes ("12") -> seconds; null if it cannot be read. */
+  function parseDur(t) {
+    t = String(t || '').trim();
+    var m = /^(?:(\d{1,2}):)?(\d{1,3}):([0-5]\d)$/.exec(t);
+    if (m) return (+(m[1] || 0)) * 3600 + +m[2] * 60 + +m[3];
+    return /^\d{1,3}$/.test(t) ? +t * 60 : null;
+  }
+  // BUG-03 / FR-04: a time typed by hand when the stopwatch was not used. Logged, and shown on the Board.
+  if ($('dash-sw-set-form')) $('dash-sw-set-form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var input = $('dash-sw-set'), sec = parseDur(input.value);
+    if (sec == null || sec <= 0 || sec > 4 * 3600) {
+      input.setAttribute('aria-invalid', 'true'); input.focus();
+      say(el.status, 'Enter the exam time as minutes and seconds, for example 12:30.', 'error');
+      return;
+    }
+    input.removeAttribute('aria-invalid');
+    var was = swElapsed();
+    ws.sw = { acc: sec, since: null }; ws.timeTyped = true;
+    logEvent('stopwatch', 'Set exam time by hand', (el.applicant.value.trim() || 'no name') + ' · ' + exam() + ' · ' + fmtDur(was) + ' to ' + fmtDur(sec));
+    input.value = '';
+    saveWs(); swRender();
+    if (ws.recId) reportProgress();
+    say(el.status, 'Exam time set to ' + fmtDur(sec) + '.', 'ok');
+  });
   el.swToggle.addEventListener('click', function () {
     var was = ws.sw.since ? 'Paused stopwatch' : swElapsed() > 0 ? 'Resumed stopwatch' : 'Started stopwatch';
     logEvent('stopwatch', was, (el.applicant.value.trim() || 'no name') + ' · ' + exam() + ' · ' + fmtDur(swElapsed()));
     if (ws.sw.since) { ws.sw.acc = swElapsed(); ws.sw.since = null; }
     else {
+      if (swElapsed() === 0) ws.started = new Date().toISOString();   // the exam clock starts here, not at Load
       ws.sw.since = Date.now();
-      if (!ws.recId) { ws.recId = uid(); ws.started = new Date().toISOString(); }
+      if (!ws.recId) { ws.recId = uid(); }
       reportProgress();
       if (!el.applicant.value.trim()) say(el.status, 'Enter the applicant name so the Team Lead can see who is testing.', 'error');
     }
@@ -1028,7 +1083,7 @@
   });
   el.swReset.addEventListener('click', function () {
     logEvent('stopwatch', 'Reset stopwatch', (el.applicant.value.trim() || 'no name') + ' · ' + exam() + ' · was ' + fmtDur(swElapsed()));
-    ws.sw = { acc: 0, since: null }; saveWs(); swRender();
+    ws.sw = { acc: 0, since: null }; ws.timeTyped = false; saveWs(); swRender();
   });
 
   /* Results waiting to reach the server: kept until it confirms them. */
@@ -1040,7 +1095,7 @@
       applicant: el.applicant.value.trim(), exam: exam(), started: ws.started || new Date().toISOString(),
       elapsed: status === 'In progress' ? null : Math.round(swElapsed()), score: status === 'In progress' ? null : score,
       out: x.out, status: status, bookingId: ws.bookingId || '', scheduled: ws.scheduled || '', sq: sqValue(),
-      age: el.age.value === '' ? null : +el.age.value
+      age: el.age.value === '' ? null : +el.age.value, timeTyped: !!ws.timeTyped
     };
     if (rec.score != null) rec.passed = rec.score >= x.pass;
     if (status === 'Reported') rec.reported = new Date().toISOString();
@@ -1058,11 +1113,13 @@
     flushing = true;
     say(el.sync, 'Sending to the Team Lead…');
     var rec = outbox[0];
-    call('results.upsert', { rec: rec }).then(function () {
-      outbox.shift(); store.set(LS, 'vp-outbox', outbox);
+    (rec.drop ? call('results.drop', { id: rec.id }) : call('results.upsert', { rec: rec })).then(function () {
+      // Remove the record just sent, not outbox[0]: a newer version of it (or the report itself)
+      // may have replaced it while it was on its way, and that one still has to go.
+      outbox = outbox.filter(function (r) { return r !== rec; }); store.set(LS, 'vp-outbox', outbox);
       flushing = false;
       if (outbox.length) flush();
-      else say(el.sync, rec.status === 'In progress' ? '✓ Team Lead sees: in progress' : '✓ Reported to the Team Lead', 'ok');
+      else say(el.sync, rec.drop ? '' : rec.status === 'In progress' ? '✓ Team Lead sees: in progress' : '✓ Reported to the Team Lead', rec.drop ? '' : 'ok');
       if (!$('panel-session').hidden) loadSchedule();
     }).catch(function () {
       flushing = false;
@@ -1071,6 +1128,8 @@
   }
   setInterval(flush, 30000);
   window.addEventListener('online', flush);
+  /** Anything done on this applicant beyond loading them: stopwatch, a typed time or a score. */
+  function examStarted() { return !!(ws.sw.since || swElapsed() > 0 || el.score.value.trim() !== ''); }
   function reportProgress() {
     if (!ws.recId) return;
     queue(currentRec(ws.reported ? 'Reported' : 'In progress'));
@@ -1103,6 +1162,11 @@
       return;
     }
     if (ws.sw.since) { ws.sw.acc = swElapsed(); ws.sw.since = null; }
+    if (Math.round(swElapsed()) <= 0) {
+      if ($('dash-sw-set')) { $('dash-sw-set').setAttribute('aria-invalid', 'true'); $('dash-sw-set').focus(); }
+      say(el.status, 'Enter the exam time (Set Time), or use the stopwatch, before saving.', 'error');
+      return;
+    }
     if (!ws.recId) { ws.recId = uid(); ws.started = new Date(Date.now() - swElapsed() * 1000).toISOString(); }
     var pass = score >= x.pass;
     // What gets copied and sent: Name | SQ | AGE | Time | Exam | Score
@@ -1121,7 +1185,7 @@
       .catch(function () { say(el.status, 'Saved and reported. Copy the result below by hand.', ''); });
   });
   $('dash-new').addEventListener('click', function () {
-    if (ws.sw.since || (ws.recId && !ws.reported)) {
+    if (ws.recId && !ws.reported && examStarted()) {
       ask('Start a new applicant?', '<p>This applicant has not been reported yet. Their row stays on the Team Lead\'s board as in progress.</p>', 'New Applicant')
         .then(function (ok) { if (ok) newApplicant(); });
       return;
@@ -1129,6 +1193,8 @@
     newApplicant();
   });
   function newApplicant() {
+    // Loaded but never started: take the in-progress row off the Board instead of leaving it behind.
+    if (ws.recId && !ws.reported && !examStarted()) queue({ id: ws.recId, drop: true });
     if (el.applicant.value.trim()) logEvent('new-applicant', 'Cleared for next applicant', el.applicant.value.trim());
     ws.applicant = ''; ws.score = null; ws.recId = null; ws.started = null; ws.reported = false;
     ws.bookingId = ''; ws.scheduled = '';
@@ -1136,7 +1202,7 @@
     ws.age = null; el.age.value = '';
     ws.meta = null; ws.examSign = null; setToggle($('vp-exam-sign'), examSign());
     renderMeta(); loadObs();
-    ws.sw = { acc: 0, since: null };
+    ws.sw = { acc: 0, since: null }; ws.timeTyped = false;
     el.applicant.value = ''; el.score.value = '';
     saveWs(); swRender(); say(el.status, ''); say(el.sync, 'Reports to the Team Lead');
     el.applicant.focus();
@@ -1323,7 +1389,7 @@
       say(sync, 'Updated ' + new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }), 'ok');
     }).catch(function (err) { say(sync, err.message, 'error'); });
   }
-  /** soon: within 45 minutes; due: at or past the time and not testing. */
+  /** soon: within 45 minutes; due: at or past the time and no VE has loaded them in the portal. */
   function timeState(b) {
     if (b.status !== 'Waiting' || b.date !== centralDate()) return '';   // only today's waiting applicants count down
     var diff = new Date(b.start).getTime() - Date.now();
@@ -1360,7 +1426,7 @@
       var st = b.status === 'In progress' ? pill((b.ve === (me && me.call) ? 'You' : b.ve) + ' testing', 'progress')
         : b.status === 'Done' ? pill('Done · ' + b.ve, 'verified')
         : b.status === 'Pending' ? pill('Waiting for sign-up', 'pending')
-        : (ts === 'due' ? pill('Not testing', 'fail')
+        : (ts === 'due' ? pill('Not started in portal', 'fail')
         : '<span class="dash-tag">' + (b.date < centralDate() ? 'No result' : 'Waiting') + '</span>');
       var btns = b.status === 'Done' || b.status === 'Pending' ? '' : (b.exams.length > 1
         ? b.exams.map(function (x) { return '<button type="button" class="btn" data-load="' + esc(b.id) + '" data-exam="' + esc(x) + '">' + esc(x) + '</button>'; }).join(' ')
@@ -1415,6 +1481,8 @@
     jumpPending = true; loadSchedule();
   });
   function loadBooking(b, examCode) {
+    // Loading the same applicant and exam again keeps the record already started, not a second one.
+    var same = ws.recId && !ws.reported && ws.bookingId === b.id && exam() === (examCode || b.exams[0]) ? { id: ws.recId, started: ws.started, sw: ws.sw } : null;
     newApplicant();
     ws.bookingId = b.id; ws.scheduled = b.start;
     ws.applicant = b.name; el.applicant.value = b.name;
@@ -1426,7 +1494,11 @@
     var x = examCode || b.exams[0];
     qsa('input[name="dash-exam"]').forEach(function (r) { r.checked = r.value === x; });
     el.examRoom.value = el.myRoom.value; ws.examRoom = el.myRoom.value;
+    // BUG-01: Loading is the start of testing as far as the schedule is concerned, stopwatch or not.
+    if (same) { ws.recId = same.id; ws.started = same.started; ws.sw = same.sw; }
+    else { ws.recId = uid(); ws.started = new Date().toISOString(); }
     syncExam(); saveWs(); renderMeta(); renderSchedule(); loadObs(); assignMe(); applyLayout();
+    reportProgress();
     logEvent('load', 'Loaded applicant', b.name + ' · ' + x + ' · ' + sessionLabel(b.session) + ' ' + centralClock(b.start));
     if (b.frn === undefined && b.pin === undefined && b.id && !b.replacement) {
       // A VE: the FRN and PIN come only for the applicant being examined.
@@ -1443,7 +1515,7 @@
     var b = bookings.filter(function (x) { return x.id === btn.getAttribute('data-load'); })[0]; if (!b) return;
     var examCode = btn.getAttribute('data-exam');
     var checks = [];
-    if (ws.sw.since || (ws.recId && !ws.reported)) checks.push('<p>' + esc(el.applicant.value || 'The current applicant') + ' has not been reported yet.</p>');
+    if (ws.recId && !ws.reported && examStarted()) checks.push('<p>' + esc(el.applicant.value || 'The current applicant') + ' has not been reported yet.</p>');
     if (b.status === 'In progress' && b.ve !== me.call) checks.push('<p>' + esc(b.ve) + ' already has ' + esc(b.name) + ' in progress.</p>');
     if (b.date !== centralDate()) checks.push('<p>' + esc(b.name) + ' is booked for ' + esc(dayLabel(b.date, true)) + ', not today.</p>');
     if (!checks.length) { loadBooking(b, examCode); return; }
@@ -1798,7 +1870,7 @@
       var f = flags(r);
       var time;
       if (r.status === 'In progress') { boardHasRunning = true; time = fmtDur(runningSec(r)) + ' <span class="dash-tag">running</span>'; }
-      else time = r.elapsed == null ? '—' : fmtDur(r.elapsed);
+      else time = r.elapsed == null ? '—' : fmtDur(r.elapsed) + (r.timeBy ? ' <span class="dash-tag" title="Typed by hand by ' + esc(r.timeBy) + '">typed</span>' : '');
       var result = r.passed === true ? pill('Pass', 'pass') : r.passed === false ? pill('Not passed', 'fail') + ' ' + feeChip(feeOf(r)) : '—';
       var status = r.status === 'Verified' ? pill('Verified', 'verified')
         : r.status === 'Reported' ? pill('Reported', 'reported')
@@ -1867,7 +1939,12 @@
     var id = b.getAttribute('data-verify') || b.getAttribute('data-unverify');
     if (!id) return;
     b.disabled = true;
-    call('results.verify', { id: id, undo: b.hasAttribute('data-unverify') }).then(loadBoard)
+    call('results.verify', { id: id, undo: b.hasAttribute('data-unverify') }).then(function (res) {
+      // On the first Verify the server posts the line to Telegram and fills the sheets; say what it did.
+      return loadBoard().then(function () {
+        if (res && res.published && res.published.length) say($('vp-board-sync'), 'Verified. ' + res.published.join('. ') + '.', 'ok');
+      });
+    })
       .catch(function (err) { b.disabled = false; say($('vp-board-sync'), err.message, 'error'); });
   });
   ['vp-board-date'].forEach(function (id) { $(id).addEventListener('change', loadBoard); });
@@ -1895,19 +1972,26 @@
       return Promise.resolve();
     }
     return call('session.roster', { date: $('vp-board-date').value, slot: slot }).then(function (res) {
-      roster = res.ves || [];
+      var all = res.ves || [];
+      // Absent VEs stay listed (who marked it and when) but are not counted or offered for exams.
+      roster = all.filter(function (v) { return !v.absent; });
       $('vp-svs-count').textContent = roster.length || '';
       var admin = rank(me.role) >= 2;
-      body.innerHTML = roster.length ? roster.map(function (v) {
+      renderEtCheck(res.examtools, all);
+      body.innerHTML = all.length ? all.map(function (v) {
         return '<tr><td data-label="Call sign" class="call">' + esc(v.call) + '</td>' +
           '<td data-label="Name">' + esc(v.name || '') + '</td>' +
           '<td data-label="Function"><span class="vp-code-tag" title="' + esc(FUNC_NAME[v.func] || '') + '">' + esc(v.func || '—') + '</span></td>' +
           '<td data-label="Sign">' + (v.sign ? '<span class="vp-signtag">SIGN</span>' : '—') + '</td>' +
           '<td data-label="Room" class="vp-code-tag">' + esc(v.room || '—') + '</td>' +
-          '<td data-label="Checked in" class="num">' + (v.checkin ? esc(utcTime(v.checkin)) + 'Z' : '—') + '</td>' +
+          '<td data-label="Checked in" class="num">' + (v.absent
+            ? pill('Absent', 'fail') + ' <span class="dash-tag" title="Marked absent by ' + esc(v.absent) + '">' + esc(v.absent.split(' ')[0]) + '</span>'
+            : v.checkin ? esc(utcTime(v.checkin)) + 'Z' : '—') + '</td>' +
           '<td data-label="On exams" class="num">' + (v.exams || 0) + '</td>' +
           '<td data-label="Added by">' + (v.addedBy && v.addedBy !== v.call ? esc(v.addedBy) + ' <span class="dash-tag">/addve</span>' : 'Self') + '</td>' +
-          '<td class="actions">' + (admin ? '<button type="button" class="btn" data-rmve="' + esc(v.call) + '">Remove</button>' : '') + '</td></tr>';
+          '<td class="actions"><button type="button" class="btn" data-attend="' + esc(v.call) + '" data-state="' + (v.absent ? 'present' : 'absent') + '">' +
+            (v.absent ? 'Mark Present' : 'Mark Absent') + '</button>' +
+            (admin ? ' <button type="button" class="btn" data-rmve="' + esc(v.call) + '">Remove</button>' : '') + '</td></tr>';
       }).join('') : '<tr><td colspan="9"><p class="vp-empty">No VEs checked in to ' + esc(slot) + ' yet.</p></td></tr>';
     }).catch(function (err) { say($('vp-svs-status'), err.message, 'error'); });
   }
@@ -1925,6 +2009,59 @@
         (res.unknown ? ' ' + c + ' is not on the manifest yet, so an Admin will need to add them.' : ''), 'ok');
       loadRoster();
     }).catch(function (err) { say(st, err.message, 'error'); });
+  });
+  /** FR-03: who ExamTools lists on this session against who is checked in here. The portal only reads ExamTools. */
+  function renderEtCheck(et, all) {
+    var box = $('vp-etcheck'); if (!box) return;
+    if (!et) {
+      box.hidden = false;
+      box.innerHTML = '<p class="dash-hint">' + (boardSession() === 'SP' ? 'Specials have no MAIN ExamTools session to compare with.'
+        : 'No ExamTools reading for this session yet. The bot reads today\'s MAIN sessions every 5 minutes.') + '</p>';
+      return;
+    }
+    var here = {}, etSet = {};
+    all.forEach(function (v) { here[v.call] = v; });
+    et.calls.forEach(function (c) { etSet[c] = 1; });
+    var notHere = et.calls.filter(function (c) { return !here[c]; });
+    var notEt = all.filter(function (v) { return !v.absent && !etSet[v.call]; }).map(function (v) { return v.call; });
+    var absentInEt = all.filter(function (v) { return v.absent && etSet[v.call]; }).map(function (v) { return v.call; });
+    var btns = function (c) {
+      return ' <button type="button" class="btn" data-attend="' + esc(c) + '" data-state="present">Check In</button>' +
+        ' <button type="button" class="btn" data-attend="' + esc(c) + '" data-state="absent">Mark Absent</button>';
+    };
+    var when = et.updated ? ' <span class="dash-tag">ExamTools read ' + esc(utcTime(et.updated)) + 'Z</span>' : '';
+    box.hidden = false;
+    if (!notHere.length && !notEt.length && !absentInEt.length) {
+      box.innerHTML = '<p class="dash-hint">' + pill('Matches ExamTools', 'verified') + ' ' + et.calls.length + ' VEs on the ExamTools session.' + when + '</p>';
+      return;
+    }
+    box.innerHTML = '<p class="vp-etcheck__h">' + pill('Roster mismatch', 'soon') + ' ExamTools lists ' + et.calls.length + ', ' + roster.length + ' checked in here.' + when + '</p>' +
+      (notHere.length ? '<p><strong>In ExamTools, not checked in here:</strong></p><ul class="vp-etcheck__list">' +
+        notHere.map(function (c) { return '<li><span class="call">' + esc(c) + '</span>' + btns(c) + '</li>'; }).join('') + '</ul>' : '') +
+      (notEt.length ? '<p><strong>Checked in here, not on the ExamTools session:</strong> ' + notEt.map(esc).join(', ') +
+        '. Use /addve to add them in ExamTools.</p>' : '') +
+      (absentInEt.length ? '<p><strong>Marked absent here, still on the ExamTools session:</strong> ' + absentInEt.map(esc).join(', ') +
+        '. The portal does not change ExamTools; remove them there by hand if needed.</p>' : '');
+  }
+  /** FR-02: present or absent, in the portal only. */
+  function attend(c, state) {
+    var st = $('vp-svs-status');
+    if (!boardSession()) { say(st, 'Choose one session above first.', 'error'); return Promise.resolve(); }
+    return call('session.attend', { date: $('vp-board-date').value, slot: boardSession(), call: c, state: state }).then(function () {
+      say(st, c + ' marked ' + state + ' for ' + boardSession() + '. ExamTools is not changed.', 'ok');
+      return loadRoster();
+    }).catch(function (err) { say(st, err.message, 'error'); });
+  }
+  $('vp-attend-form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var raw = $('vp-attend').value.trim().toUpperCase();
+    if (!/^[A-Z0-9]{1,2}[0-9][A-Z0-9]{1,4}$/.test(raw)) { say($('vp-svs-status'), 'Type the call sign to check in, for example KD0XAG.', 'error'); $('vp-attend').focus(); return; }
+    attend(raw, 'present').then(function () { $('vp-attend').value = ''; });
+  });
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-attend]'); if (!b) return;
+    b.disabled = true;
+    attend(b.getAttribute('data-attend'), b.getAttribute('data-state'));
   });
   $('vp-svs-body').addEventListener('click', function (e) {
     var b = e.target.closest('[data-rmve]'); if (!b) return;
@@ -2447,7 +2584,9 @@
       o.disabled = !isOL && !(v && o.value === v.role) && rank(o.value) >= rank(me.role);
       o.hidden = !isOL && o.value === 'Overlord' && !(v && v.role === 'Overlord');
     });
-    $('vp-ve-role').disabled = !isOL && (self || !!(v && (v.roleFromChats || v.roleSetBy)));
+    // The last active Overlord cannot step down (the server keeps one), so do not offer it.
+    var lastOL = self && isOL && manifest.filter(function (x) { return x.role === 'Overlord' && x.status !== 'Inactive'; }).length <= 1;
+    $('vp-ve-role').disabled = lastOL || (!isOL && (self || !!(v && (v.roleFromChats || v.roleSetBy))));
     if ($('vp-ve-role-note')) $('vp-ve-role-note').hidden = isOL || !(v && v.roleFromChats && !v.roleSetBy);
     var rc = $('vp-ve-rolechat');
     if (rc) {
