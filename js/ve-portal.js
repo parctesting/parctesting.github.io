@@ -2066,7 +2066,9 @@
       return loadRoster();
     }).catch(function (err) { say(st, err.message, 'error'); });
   }
-  $('vp-attend-form').addEventListener('submit', function (e) {
+  // Guarded: the encrypted page deploys from VE_Scripts on its own schedule, and a
+  // missing form must not stop the rest of the portal from starting.
+  if ($('vp-attend-form')) $('vp-attend-form').addEventListener('submit', function (e) {
     e.preventDefault();
     var raw = $('vp-attend').value.trim().toUpperCase();
     if (!/^[A-Z0-9]{1,2}[0-9][A-Z0-9]{1,4}$/.test(raw)) { say($('vp-svs-status'), 'Type the call sign to check in, for example KD0XAG.', 'error'); $('vp-attend').focus(); return; }
