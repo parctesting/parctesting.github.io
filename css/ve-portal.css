@@ -321,6 +321,9 @@
 .vp-roster tr.in-current td { background: var(--surface); }
 .vp-roster tr.is-current td { background: var(--parc-50); }
 .vp-roster tr.is-current td:first-child { box-shadow: inset 4px 0 0 var(--parc-red); }
+/* Rescheduled: grey text on the page background, every badge flattened, nothing flashing. */
+.vp-roster tr.is-resched td, .vp-roster tr.is-resched:hover td { background: var(--surface); color: var(--muted); }
+.vp-roster tr.is-resched td * { background: transparent; color: var(--muted); border-color: var(--muted); box-shadow: none; animation: none; font-weight: 400; }
 .vp-roster tr.vp-day th { position: sticky; top: 1.9rem; z-index: 1; padding: var(--sp-1) var(--sp-2);
   background: var(--red-fill); color: #fff; font-weight: 800; text-align: left; }
 .vp-roster tr.vp-group th { padding: var(--sp-1) var(--sp-2); background: var(--surface-2); color: var(--ink); font-weight: 700; text-align: left;

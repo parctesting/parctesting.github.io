@@ -348,7 +348,7 @@
         frn: '00' + String(31000000 + i * 104729).slice(0, 8), pin: String(100000 + (i * 7919) % 900000),
         city: pl[0], state: pl[1], phone: '(334) 555-02' + String(i).padStart(2, '0'), email: b[2].split(' ')[0].toLowerCase() + '.applicant@example.org',
         sq: preset, sqBy: preset ? (i % 2 ? 'KD0XAB (Team Lead)' : 'KD0XAA (Admin)') : '',
-        age: { 10: 14, 13: 17 }[i] || null });
+        age: { 10: 14, 13: 17 }[i] || null, resched: i === 4 || undefined });
       var t = at.getTime(), x = EXAMS[b[3][0]];
       if (t > now) return;
       var r = { id: uid(), bookingId: bid, scheduled: at.toISOString(), date: today, slot: sessionFor(at),
@@ -441,6 +441,7 @@
       var r = results.filter(function (x) {
         return x.bookingId ? x.bookingId === b.id : x.date === b.date && normName(x.applicant) === normName(b.name);
       }).sort(function (a, c) { return a.started < c.started ? 1 : -1; })[0];
+      if (b.resched) return Object.assign({}, b, { status: 'Rescheduled', frn: undefined, pin: undefined, phone: undefined, email: undefined, sq: '', age: null });
       var o = Object.assign({}, b, r ? { status: r.status === 'In progress' ? 'In progress' : 'Done', ve: r.ve } : { status: 'Waiting' });
       if (!o.sq && r && r.sq) { o.sq = r.sq; o.sqBy = r.ve; }
       return o;
@@ -1406,7 +1407,7 @@
       return;
     }
     var counts = {};
-    rows.forEach(function (b) { var k = b.date + '|' + b.session; counts[k] = (counts[k] || 0) + 1; });
+    rows.forEach(function (b) { var k = b.date + '|' + b.session; if (b.status !== 'Rescheduled') counts[k] = (counts[k] || 0) + 1; });
     var html = '', group = null, day = null, hasCur = false;
     rows.forEach(function (b) {
       var k = b.date + '|' + b.session;
@@ -1419,8 +1420,21 @@
         var isCur = k === cur; if (isCur) hasCur = true;
         html += '<tr class="vp-group' + (isCur ? ' is-current-session' : '') + '" data-group="' + esc(k) + '"><th colspan="7" scope="rowgroup">' +
           '<span class="vp-code-tag">' + esc(b.session) + '</span> ' + esc(SESSION_NAME[b.session] || '') +
-          (weekOpen ? '' : '') + ' <span class="vp-group__n">' + counts[k] + ' booked</span>' +
+          (weekOpen ? '' : '') + ' <span class="vp-group__n">' + (counts[k] || 0) + ' booked</span>' +
           (isCur ? ' <span class="vp-curtag">Current session</span>' : '') + '</th></tr>';
+      }
+      // Rescheduled: one flat grey row, with nothing to load, set or count down.
+      if (b.status === 'Rescheduled') {
+        html += '<tr class="is-resched">' +
+          '<td data-label="Time"><span class="vp-time">' + esc(centralClock(b.start)) + '</span></td>' +
+          '<td data-label="Applicant"><span class="vp-name">' + esc(b.name) + '</span>' +
+            '<span class="vp-sub">' + [b.callsign ? '<span class="mono">' + esc(b.callsign) + '</span>' : 'No call sign', esc([b.city, b.state].filter(Boolean).join(', '))].filter(Boolean).join(' · ') + '</span></td>' +
+          '<td data-label="Exam">' + (b.exams.length ? examBadges(b.exams) : '—') + '</td>' +
+          '<td data-label="FRN · PIN" class="mono vp-col-x">—</td>' +
+          '<td data-label="SQ · Age" class="vp-col-x">—</td>' +
+          '<td data-label="Status" class="vp-col-s">Rescheduled</td>' +
+          '<td class="actions"></td></tr>';
+        return;
       }
       var mine = ws.bookingId === b.id, ts = timeState(b);
       var st = b.status === 'In progress' ? pill((b.ve === (me && me.call) ? 'You' : b.ve) + ' testing', 'progress')
