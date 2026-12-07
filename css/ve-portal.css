@@ -418,8 +418,7 @@
 .vp-svs__tools { display: flex; gap: var(--sp-2); align-items: center; }
 .vp-addve { display: flex; gap: var(--sp-2); }
 .vp-addve .dash-input { width: 12rem; font-family: var(--font-mono); }
-.dash .vp-quiet { min-width: 2.75rem; padding: 0; border-color: var(--line-2); background: transparent; color: var(--muted); font-size: 1.1rem; }
-.dash .vp-quiet.is-armed { background: var(--red-fill); border-color: var(--red-fill); color: #fff; }
+/* (.vp-quiet: the unlabelled /needves button, removed 2026-12-07.) */
 .vp-crew__add { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; margin-top: var(--sp-2); }
 .vp-crew__add .dash-input { flex: 1 1 8rem; width: auto; }
 .vp-crew__add .dash-check { margin: 0; }
@@ -565,3 +564,6 @@
 /* Confirm before VE Page-Out, Retest Fee, REPLACEMENT and Next Available. */
 .vp-overlord-note { font-size: var(--step--1); color: var(--ink-2); }
 .vp-abuse-note { padding: var(--sp-2) var(--sp-3); border-left: 4px solid var(--parc-red); background: var(--surface-2); color: var(--ink); }
+
+/* /needves, on the VE Page-Out tab. */
+.vp-nv-h { margin-top: var(--sp-5); padding-top: var(--sp-4); border-top: 1px solid var(--line); }

@@ -600,7 +600,7 @@
       return { ok: true, notes: db.obs.filter(function (x) { return x.key === d.key; }) };
     }
     if (action === 'alert.needves') {
-      demoNeed('Team Lead');
+      demoNeed('Admin');
       return { ok: true };
     }
     if (action === 'log') return { ok: true };
@@ -2436,21 +2436,9 @@
         .catch(function (err) { say($('vp-svs-status'), err.message, 'error'); });
     });
   });
-  // The quiet button: two presses, no explanation on screen.
-  var signal = $('vp-signal'), signalTimer = null;
-  signal.addEventListener('click', function () {
-    if (!signal.classList.contains('is-armed')) {
-      signal.classList.add('is-armed'); signal.textContent = '?';
-      signalTimer = setTimeout(function () { signal.classList.remove('is-armed'); signal.textContent = '◉'; }, 4000);
-      return;
-    }
-    clearTimeout(signalTimer);
-    signal.classList.remove('is-armed'); signal.textContent = '…'; signal.disabled = true;
-    call('alert.needves', { date: $('vp-board-date').value, slot: boardSession() }).then(function () {
-      signal.textContent = '✓';
-    }).catch(function () { signal.textContent = '✕'; })
-      .then(function () { setTimeout(function () { signal.textContent = '◉'; signal.disabled = false; }, 3000); });
-  });
+  // The unlabelled /needves button is gone (owner, 2026-12-07): /needves is on the VE Page-Out tab.
+  // An older copy of the page may still have it; hide it so nothing calls /needves from here.
+  if ($('vp-signal')) $('vp-signal').hidden = true;
 
   /* ------------------------------------------ crew and details for one exam */
   var crewRow = null;
@@ -3175,6 +3163,29 @@
     if (e.target.name === 'vp-po-aud') $('vp-po-recips').hidden = e.target.value !== 'pick';
     poPreview();
   });
+  /* /needves: only here, Admins and up, after a confirmation (owner, 2026-12-07). */
+  if ($('vp-nv-form')) {
+    fillSelect($('vp-nv-slot'), SESSIONS.map(function (x) { return [x[0], sessionLabel(x[0])]; }));
+    $('vp-nv-slot').value = defaultSlot();
+    $('vp-nv-date').value = centralDate();
+    $('vp-nv-form').addEventListener('submit', function (e) {
+      e.preventDefault();
+      var st = $('vp-nv-status'), d = $('vp-nv-date').value, sl = $('vp-nv-slot').value;
+      if (!d || !sl) { say(st, 'Choose the date and session.', 'error'); return; }
+      // The bot posts who sent it in the Overlords chat itself, so no second notice line here.
+      ask('Are You Sure You Want to Send /needves?',
+        '<p class="vp-abuse-note"><strong>Misuse of VE Page-Out can result in removal of your access to this function.</strong></p>' +
+        '<p>The bot asks VEs to come help with <strong>' + esc(sessionLabel(sl)) + '</strong> on ' + esc(dayLabel(d, true)) +
+        ' and posts the request in the PARC Overlords chat with your call sign. It cannot be recalled once sent.</p>', 'Send /needves').then(function (ok) {
+        if (!ok) return;
+        $('vp-nv-send').disabled = true; say(st, 'Sending…');
+        call('alert.needves', { date: d, slot: sl }).then(function () {
+          say(st, (DEMO ? 'Demo: ' : '') + '/needves sent for ' + sl + '. The bot is asking VEs to help.', 'ok');
+        }).catch(function (err) { say(st, err.message, 'error'); })
+          .then(function () { $('vp-nv-send').disabled = false; });
+      });
+    });
+  }
   poForm.addEventListener('submit', function (e) {
     e.preventDefault();
     var st = $('vp-po-status'), r = poRecipients(), ch = poChannels();
