@@ -83,6 +83,11 @@
 .vp-clock--parc .vp-clock__time { font-size: clamp(2rem, 1.5rem + 2vw, 3rem); }
 .vp-clock--local { background: var(--au-blue-50); color: var(--au-blue-ink); border: 2px solid var(--au-blue-ink); }
 .vp-clock--local .vp-clock__time { font-size: var(--step-2); }
+.vp-clock--local { position: relative; }
+.dash .vp-clock__set { align-self: flex-start; margin-top: var(--sp-1); padding: 2px var(--sp-2); min-height: 0; border: 1px solid currentColor;
+  border-radius: var(--radius-sm); background: transparent; color: inherit; font: inherit; font-size: var(--step--1); font-weight: 700; cursor: pointer; }
+.dash .vp-clock__set:hover { background: var(--au-blue-ink); color: var(--au-blue-50); }
+.vp-clock__skew { display: block; margin-top: 2px; font-size: var(--step--1); font-weight: 700; color: var(--parc-red); }
 .vp-clock--zulu { background: #1F2328; color: #fff; }
 .vp-clock--zulu .vp-clock__time { font-size: var(--step-1); }
 .vp-clock--zulu .vp-clock__day { color: var(--au-orange); }
@@ -137,14 +142,31 @@
   font-size: .8em; font-weight: 800; letter-spacing: .04em; white-space: nowrap; }
 .vp-minor { display: inline-block; margin-left: var(--sp-1); padding: 0 .4em; border-radius: var(--radius-sm);
   background: var(--au-blue-50); color: var(--au-blue-ink); font-size: .85em; font-weight: 700; white-space: nowrap; }
-.vp-signtag { display: inline-block; padding: 0 .4em; border-radius: var(--radius-sm); background: var(--ink); color: var(--surface);
-  font-family: var(--font-mono); font-size: .8em; font-weight: 700; }
-
-/* Sign: a plain button the size of its neighbours that lights up when on. */
 .vp-field--btn { justify-content: flex-end; }
-.dash .vp-sign { height: 2.75rem; min-height: 0; padding: 0 var(--sp-3); font-weight: 700; line-height: 1; }
-.dash .vp-sign[aria-pressed="true"] { background: var(--red-fill); border-color: var(--red-fill); color: #fff; }
-.dash .vp-sign[aria-pressed="true"]:hover { background: var(--red-fill-700); border-color: var(--red-fill-700); }
+/* ExamTools: a plain button the size of its neighbours that lights up when on. */
+.dash #vp-et-toggle { height: 2.75rem; min-height: 0; padding: 0 var(--sp-3); font-weight: 700; line-height: 1; }
+.dash #vp-et-toggle[aria-pressed="true"] { background: var(--red-fill); border-color: var(--red-fill); color: #fff; }
+.dash #vp-et-toggle[aria-pressed="true"]:hover { background: var(--red-fill-700); border-color: var(--red-fill-700); }
+
+/* MULTI: a tick box for each function the VE is doing. */
+.vp-multi { flex: 1 0 100%; margin: 0; padding: var(--sp-2) 0 0; border: 0; border-top: 1px dashed var(--line-2); min-width: 0; }
+.vp-multi[hidden] { display: none; }
+.vp-multi legend { float: left; width: 100%; padding: 0; margin: 0 0 var(--sp-1); font-size: var(--step--1); font-weight: 700; color: var(--ink-2); }
+.vp-multi__hint { font-weight: 400; }
+.vp-multi__boxes { clear: both; display: flex; flex-wrap: wrap; gap: var(--sp-1); }
+.vp-chip { position: relative; display: inline-flex; }
+.vp-chip input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+.vp-chip > span:first-of-type {
+  display: inline-flex; align-items: center; min-height: 2.1rem; padding: 0 var(--sp-2);
+  border: 1px solid var(--control-border); border-radius: var(--radius-sm); background: var(--surface); color: var(--ink);
+  font-family: var(--font-mono); font-size: var(--step--1); font-weight: 700; cursor: pointer;
+}
+.vp-chip input:checked + span { background: var(--ink); border-color: var(--ink); color: var(--surface); }
+.vp-chip input:checked + span::before { content: "✓\00a0" / ""; }
+.vp-chip input:focus-visible + span { outline: 3px solid var(--focus); outline-offset: 2px; }
+.vp-chip__name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.vp-now .vp-multi { margin-top: var(--sp-2); }
+.vp-crew__add .vp-multi { flex-basis: 100%; }
 
 /* A button that stays on or off (Unlock week). */
 .dash .vp-toggle { white-space: nowrap; }
@@ -231,18 +253,29 @@
 .vp-work { display: grid; gap: var(--sp-4); align-items: start; margin-bottom: var(--sp-4); }
 .vp-blk { min-width: 0; }
 /* Everyone except TIME and READ: applicants on top, timer left, script right. */
-.vp-work[data-layout="standard"] { grid-template-columns: minmax(20rem, 25rem) minmax(0, 1fr); grid-template-areas: "s1 s2" "s3 s4"; }
+.vp-work[data-layout="standard"] { grid-template-columns: minmax(20rem, 25rem) minmax(0, 1fr); grid-template-areas: "s1 s2" "s3 s4" "et et"; }
 /* TIME: the stopwatch beside the script to follow; the list stays quiet. */
-.vp-work[data-layout="time"] { grid-template-columns: minmax(20rem, 24rem) minmax(0, 1fr) minmax(16rem, 20rem); grid-template-areas: "s1 s2 s3" "s4 s2 s3"; }
-/* READ: the script large; the applicant at the side. */
-.vp-work[data-layout="read"] { grid-template-columns: minmax(18rem, 22rem) minmax(0, 1fr); grid-template-areas: "s1 s2" "s3 s2" "s4 s2"; }
-.vp-work.is-reader-focus { grid-template-columns: minmax(0, 1fr) !important; grid-template-areas: "s1" "s2" "s3" "s4" !important; }
+.vp-work[data-layout="time"] { grid-template-columns: minmax(20rem, 24rem) minmax(0, 1fr) minmax(16rem, 20rem); grid-template-areas: "s1 s2 s3" "s4 s2 s3" "et et et"; }
+/* READ: Current Applicant strip, the script left to right, ExamTools, then the
+   other panels side by side below in their usual order. */
+.vp-work[data-layout="read"] { grid-template-columns: minmax(17rem, 1fr) minmax(0, 1.7fr) minmax(19rem, 1.1fr);
+  grid-template-areas: "cur cur cur" "s1 s1 s1" "et et et" "s2 s3 s4"; }
+.vp-work.is-reader-focus { grid-template-columns: minmax(0, 1fr) !important; grid-template-areas: "cur" "s1" "s2" "s3" "s4" "et" !important; }
+.vp-cur { grid-area: cur; }
+.vp-et { grid-area: et; min-width: 0; }
+.vp-work:not([data-layout="read"]) > .vp-cur { display: none; }
+.vp-work[data-layout="read"] .vp-info #vp-info-body { display: none; }
+.vp-work[data-layout="read"] .vp-info .vp-obs { margin-top: 0; padding-top: 0; border-top: 0; }
+.vp-work[data-layout="read"] .vp-info .vp-obs > summary { display: none; }
+.vp-et .dash-card__head > .dash-tag { margin-right: auto; }
 .vp-work.is-reader-focus > .vp-blk:not(.dash-reader) { display: none; }
 @media (max-width: 75rem) {
-  .vp-work[data-layout="time"] { grid-template-columns: minmax(19rem, 23rem) minmax(0, 1fr); grid-template-areas: "s1 s2" "s4 s2" "s3 s3"; }
+  .vp-work[data-layout="time"] { grid-template-columns: minmax(19rem, 23rem) minmax(0, 1fr); grid-template-areas: "s1 s2" "s4 s2" "s3 s3" "et et"; }
+  .vp-work[data-layout="read"] { grid-template-columns: minmax(17rem, 1fr) minmax(0, 1.4fr); grid-template-areas: "cur cur" "s1 s1" "et et" "s2 s4" "s3 s3"; }
 }
 @media (max-width: 64rem) {
-  .vp-work[data-layout] { grid-template-columns: minmax(0, 1fr); grid-template-areas: "s1" "s2" "s3" "s4"; }
+  .vp-work[data-layout] { grid-template-columns: minmax(0, 1fr); grid-template-areas: "s1" "s2" "s3" "s4" "et"; }
+  .vp-work[data-layout="read"] { grid-template-areas: "cur" "s1" "et" "s2" "s3" "s4"; }
 }
 
 /* Panel controls: ⠿ drag, ⇄ move, ⧉ pop out. */
@@ -279,7 +312,7 @@
   margin: var(--sp-1) 0 var(--sp-2); font-size: var(--step--1); color: var(--ink-2); }
 .vp-exams .dash-exam { flex: 1 1 5rem; padding: var(--sp-1) var(--sp-2); }
 .vp-exams .dash-exam span { white-space: nowrap; font-size: var(--step--1); }
-.vp-now__crew { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 0 var(--sp-2); align-items: end; }
+.vp-now__crew { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 var(--sp-2); align-items: end; }
 .vp-now .dash-watch { margin-top: var(--sp-3); }
 .vp-work[data-layout="time"] .vp-now .dash-watch__time, .vp-popped .vp-now .dash-watch__time { font-size: clamp(2.6rem, 2rem + 2vw, 3.6rem); }
 .vp-now__entry { display: grid; grid-template-columns: minmax(0, 1fr) 4.5rem 6.5rem; gap: var(--sp-2); align-items: end; }
@@ -374,6 +407,7 @@
 .dash-reader__frame { height: 36rem; }
 .dash-reader[data-size="tall"] .dash-reader__frame,
 .vp-work.is-reader-focus .dash-reader__frame { height: max(36rem, calc(100vh - 10rem)); }
+.dash-reader[data-size="full"] .dash-reader__frame { height: clamp(26rem, 58vh, 48rem); }
 
 /* My Exam Log. */
 .vp-log summary h2 { display: inline; margin: 0; font-size: var(--step-1); }
@@ -470,6 +504,9 @@
 /* ======================= Activity Log ====================================== */
 .vp-act-wrap { max-height: calc(100vh - 16rem); overflow: auto; }
 #vp-act-body td[data-label="Details"] { overflow-wrap: anywhere; min-width: 16rem; }
+.vp-viewas { display: inline-flex; align-items: center; gap: var(--sp-1); font-size: var(--step--1); font-weight: 700; }
+.vp-viewas[hidden] { display: none; }
+.vp-viewas .dash-input { width: auto; min-height: 0; height: 2.25rem; padding-block: 0; font-size: var(--step--1); }
 .vp-role--overlord { border-color: var(--parc-red); color: #fff; background: var(--parc-red); }
 .vp-check-line { display: block; margin-top: var(--sp-3); }
 
@@ -484,3 +521,47 @@
 .vp-etcheck__list { list-style: none; margin: .2rem 0 .4rem; padding: 0; }
 .vp-etcheck__list li { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; padding: .25rem 0; }
 .vp-etcheck__list .call { min-width: 5.5rem; font-weight: 700; }
+
+/* ======================= Current Applicant (Reader layout) ================= */
+/* One strip, as little height as possible: Name, PIN, Exam and SQ lead. */
+.vp-cur { display: grid; gap: 2px; padding: var(--sp-2) var(--sp-4); border-top: 3px solid var(--parc-red); }
+.vp-cur__main { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-5, 1.5rem); }
+.vp-cur__name { font-size: var(--step-2); font-weight: 800; line-height: 1.15; margin-right: auto; }
+.vp-cur__cell { display: inline-flex; align-items: baseline; gap: var(--sp-2); }
+.vp-cur__label { font-size: var(--step--1); font-weight: 700; color: var(--ink-2); text-transform: uppercase; letter-spacing: .05em; }
+.vp-cur__value { font-size: var(--step-1); font-weight: 800; line-height: 1.15; }
+.vp-cur__pin .vp-cur__value { letter-spacing: .04em; }
+.vp-cur__examname { font-size: var(--step--1); font-weight: 600; color: var(--ink-2); }
+.vp-cur__sq .vp-sqtag { font-size: var(--step-0); }
+.vp-cur__sub { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--sp-2); font-size: var(--step--1); color: var(--ink-2); line-height: 1.4; }
+.vp-cur__sub:empty { display: none; }
+.vp-cur__sep { color: var(--ink-2); }
+.vp-cur__empty { font-weight: 700; }
+.vp-cur__hint { color: var(--ink-2); font-size: var(--step--1); }
+@media (max-width: 48rem) { .vp-cur__name { flex-basis: 100%; } .vp-cur__main { gap: var(--sp-1) var(--sp-3); } }
+
+/* ======================= Live stopwatches on Session Applicants ============ */
+.vp-live { display: inline-flex; align-items: center; gap: 4px; margin-left: var(--sp-1); font-weight: 800; color: var(--au-orange-ink); white-space: nowrap; }
+.vp-live__dot { width: .55em; height: .55em; border-radius: 50%; background: var(--au-orange); animation: vp-live 1s steps(2, start) infinite; }
+.vp-live.is-paused { color: var(--ink-2); }
+.vp-live.is-paused .vp-live__dot { animation: none; background: var(--line-2); }
+.vp-live__s { font-weight: 600; font-size: .85em; }
+@keyframes vp-live { to { visibility: hidden; } }
+@media (prefers-reduced-motion: reduce) { .vp-live__dot { animation: none; } }
+
+/* ======================= ExamTools pane ==================================== */
+.vp-et { border-top: 3px solid var(--au-blue-ink); }
+.vp-et .dash-card__head { flex-wrap: wrap; }
+.vp-et__hint { margin: 0 0 var(--sp-2); font-size: var(--step--1); color: var(--ink-2); }
+.vp-et__frame { display: block; width: 100%; height: 40rem; border: 1px solid var(--line); border-radius: var(--radius-sm); background: #fff; }
+.vp-et.is-tall .vp-et__frame { height: calc(100vh - 8rem); }
+
+/* ======================= Reset (Admin) ===================================== */
+.dash .vp-danger { color: var(--parc-red); border-color: var(--parc-red); }
+.dash .vp-danger:hover { background: var(--red-fill); border-color: var(--red-fill); color: #fff; }
+.vp-resets { margin: 0 0 var(--sp-3); padding-left: 1.2em; font-size: var(--step--1); }
+.vp-resets li { margin-bottom: var(--sp-1); }
+
+/* Confirm before VE Page-Out, Retest Fee, REPLACEMENT and Next Available. */
+.vp-overlord-note { font-size: var(--step--1); color: var(--ink-2); }
+.vp-abuse-note { padding: var(--sp-2) var(--sp-3); border-left: 4px solid var(--parc-red); background: var(--surface-2); color: var(--ink); }
