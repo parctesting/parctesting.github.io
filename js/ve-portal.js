@@ -867,6 +867,8 @@
     else selectTab(current);
     if (rank(me.role) >= 1) refreshBoardCount();
     if (rank(me.role) >= 2) { refreshManifestCount(); loadCalendar(); } else { calState = null; renderCalChip(); }
+    // Everyone starts as VELP (owner, 2026-12-09) until they choose another function.
+    if (!myPick.get()) { myPick.set('VELP'); onMyFunc(); }
     renderInfo();
   }
   function showSignIn(msg) {
@@ -1016,6 +1018,7 @@
     var hms = function (tz) { return fmt(tz, { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).format(d); };
     var ymd = function (tz) { return fmt(tz, { year: 'numeric', month: '2-digit', day: '2-digit' }).format(d); };
     var parcDay = ymd(CENTRAL);
+    if (me) followClock();
     $('vp-clock-date').textContent = fmt(CENTRAL, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }).format(d);
     [['central', CENTRAL], ['local', localTz], ['utc', 'UTC']].forEach(function (c) {
       var t = $('dash-' + c[0] + '-time');
@@ -1079,8 +1082,28 @@
   fillSelect(el.examRoom, ROOM_OPTS);
   fillSelect(el.myFunc, FUNC_OPTS, 'Choose…');
   fillSelect(el.examFunc, FUNC_OPTS, 'Same as session');
-  el.date.value = ws.date && ws.date >= centralDate(new Date(Date.now() - 86400000)) ? ws.date : centralDate();
-  el.slot.value = ws.date === el.date.value && SESSION_NAME[ws.slot] ? ws.slot : defaultSlot();
+  // The date and session come from the clock (owner, 2026-12-09); only an applicant still
+  // loaded keeps the day and session they were loaded under, since their result is filed there.
+  var held = (ws.bookingId || ws.recId) && ws.date >= centralDate(new Date(Date.now() - 86400000)) && SESSION_NAME[ws.slot];
+  el.date.value = held ? ws.date : centralDate();
+  el.slot.value = held ? ws.slot : defaultSlot();
+  var clockAt = centralDate() + '|' + defaultSlot();
+  /**
+   * When the clock passes into another session (or day), the Exam screen moves to it,
+   * unless an applicant is loaded. A VE may look at another session in between.
+   */
+  function followClock(force) {
+    var now = centralDate() + '|' + defaultSlot();
+    if (now === clockAt && !force) return;
+    clockAt = now;
+    if (ws.bookingId || ws.recId) return;
+    var p = now.split('|');
+    if (el.date.value === p[0] && el.slot.value === p[1]) return;
+    var newDay = el.date.value !== p[0];
+    el.date.value = p[0]; el.slot.value = p[1];
+    jumpPending = true;
+    if (newDay) loadSchedule(); else { renderSchedule(); renderInfo(); }
+  }
   el.myRoom.value = ROOMS.indexOf(ws.myRoom) >= 0 ? ws.myRoom : 'RM0';
   /**
    * A function select with MULTI: choosing MULTI shows a tick box for every
@@ -1370,6 +1393,7 @@
     ws.sw = { acc: 0, since: null }; ws.timeTyped = false;
     el.applicant.value = ''; el.score.value = '';
     saveWs(); swRender(); say(el.status, ''); say(el.sync, 'Reports to the Team Lead');
+    followClock(true);
     el.applicant.focus();
   }
   el.copyLast.addEventListener('click', function () {
