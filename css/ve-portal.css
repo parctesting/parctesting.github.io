@@ -380,6 +380,9 @@
 .vp-list[data-size="narrow"] .vp-mini-status { display: inline; }
 .vp-work[data-layout="time"] .vp-list[data-size="narrow"] .vp-roster-wrap { max-height: calc(100vh - 14rem); }
 .vp-work[data-layout="time"] .vp-list[data-size="narrow"] .vp-roster td[data-label="Applicant"] .vp-sub { display: none; }
+/* A booked-as name is kept even where the call sign and place are not: it tells the VEs the name differs. */
+.vp-roster td[data-label="Applicant"] .vp-sub.vp-booked { font-style: italic; }
+.vp-work[data-layout="time"] .vp-list[data-size="narrow"] .vp-roster td[data-label="Applicant"] .vp-sub.vp-booked { display: block; }
 @media (max-width: 82rem) {
   .vp-roster td.mono, .vp-roster .vp-sub { font-size: .85em; }
   .vp-roster td[data-label="Applicant"] { min-width: 8.5rem; }

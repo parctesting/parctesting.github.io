@@ -229,6 +229,16 @@
   };
   var LS = window.localStorage, SS = window.sessionStorage;
   var settings = store.get(LS, 'vp-settings', { telegram: '', zoom: '', size: 'normal', remember: true });
+  /**
+   * Save only these settings over what is stored now. Each tab holds its own copy, and
+   * writing the whole copy let an older tab put back a zone chosen in another (W3VF, 2026-12-09).
+   */
+  function saveSettings(keys) {
+    var cur = store.get(LS, 'vp-settings', null);
+    if (!cur) { store.set(LS, 'vp-settings', settings); return; }   // nothing stored yet: all of them, defaults included
+    keys.forEach(function (k) { cur[k] = settings[k]; });
+    store.set(LS, 'vp-settings', cur);
+  }
   function wsArea() { return settings.remember ? LS : SS; }
 
   /* ===================================================== Activity Log (shared) */
@@ -256,7 +266,7 @@
       case 'calendar.resume': return ['Cleared next available push', ''];
       case 'manifest.save':   return [r.originalCall ? 'Edited VE' : 'Added VE to manifest', [v.call, v.name, v.role, v.status, v.exception ? 'Exception' : '', r.pin ? 'PIN changed' : ''].filter(Boolean).join(' · ')];
       case 'manifest.sendpin': return ['Emailed new PIN', String(r.call || '').toUpperCase()];
-      case 'profile.save':    return ['Edited own profile', ['tz', 'telegram'].filter(function (k) { return r[k] != null; }).concat(r.notify ? ['notifications'] : []).join(', ')];
+      case 'profile.save':    return ['Edited own profile', ['tz', 'tzLocal', 'telegram'].filter(function (k) { return r[k] != null; }).concat(r.notify ? ['notifications'] : []).join(', ')];
       case 'exam.ids':        return ['Opened FRN and PIN', (r.applicant || '') + ' · booking ' + r.bookingId];
       case 'pageout.send':    return ['Sent page-out', [p.date, p.time, 'need ' + p.need, (p.recipients || []).length + ' VEs', (p.channels || []).join('/')].join(' · ')];
       case 'replacement.create': return ['Created REPLACEMENT exam', r.forName];
@@ -453,16 +463,27 @@
     return Object.keys(seen).length;
   }
   /** Bookings with what VEs need to see: who has the applicant and how far along. No scores. */
-  function withStatus(bookings, results) {
+  function withStatus(bookings, results, crew) {
+    // As the server: TIME and READ from the functions recorded on each exam.
+    var jobs = {};
+    (crew || []).forEach(function (x) {
+      var ev = x.events || [];
+      if (!x.bookingId || (ev.length && !ev[ev.length - 1].back)) return;
+      funcList(x.func).forEach(function (f) {
+        if (f === 'TIME' || f === 'READ') { var j = jobs[x.bookingId] = jobs[x.bookingId] || {}; (j[f] = j[f] || []).push(x.call); }
+      });
+    });
+    var used = function (x) { return x.status !== 'In progress' || (x.run && (x.run.acc > 0 || x.run.since)) ? 1 : 0; };
     return bookings.map(function (b) {
       var r = results.filter(function (x) {
         if (x.status === 'Reset') return false;   // an Admin reset it: as if never run
         return x.bookingId ? x.bookingId === b.id : x.date === b.date && normName(x.applicant) === normName(b.name);
-      }).sort(function (a, c) { return a.started < c.started ? 1 : -1; })[0];
+      }).sort(function (a, c) { return (used(c) - used(a)) || (a.started < c.started ? 1 : -1); })[0];
       if (b.resched) return Object.assign({}, b, { status: 'Rescheduled', frn: undefined, pin: undefined, phone: undefined, email: undefined, sq: '', age: null });
       var o = Object.assign({}, b, r ? { status: r.status === 'In progress' ? 'In progress' : 'Done', ve: r.ve,
         run: r.status === 'In progress' ? (r.run || { acc: 0, since: new Date(r.started).getTime() }) : null } : { status: 'Waiting' });
       if (!o.sq && r && r.sq) { o.sq = r.sq; o.sqBy = r.ve; }
+      o.jobs = jobs[b.id] || null;
       return o;
     }).sort(function (a, c) { return a.start < c.start ? -1 : 1; });
   }
@@ -476,7 +497,7 @@
       var role = store.get(LS, 'vp-demo-role', 'VE');
       var u = db.manifest.filter(function (v) { return v.call === DEMO_USERS[role]; })[0];
       // In the demo the Overlord stands in for Gary and Collin, who alone may deactivate.
-      return { ok: true, token: 'demo', user: { call: u.call, name: u.name, role: u.role, canDeactivate: u.role === 'Overlord' } };
+      return { ok: true, token: 'demo', user: { call: u.call, name: u.name, role: u.role, canDeactivate: u.role === 'Overlord', tz: u.tz || '', tzLocal: !!u.tzLocal } };
     }
     if (action === 'results.drop') {
       var di = db.results.findIndex(function (r) { return r.id === d.id; });
@@ -503,7 +524,7 @@
     }
     if (action === 'schedule.list') {
       var lead = rank(me.role) >= 1, from = d.from || d.date, to = d.to || d.date;
-      var list = withStatus(db.bookings.filter(function (b) { return b.date >= from && b.date <= to; }), db.results);
+      var list = withStatus(db.bookings.filter(function (b) { return b.date >= from && b.date <= to; }), db.results, db.crew);
       (db.repl || []).forEach(function (x) {
         if (x.status === 'Canceled' || x.date < from || x.date > to) return;
         if (db.bookings.some(function (b) { return b.replId === x.id; })) return;
@@ -770,11 +791,12 @@
       var mine = db.manifest.filter(function (x) { return x.call === me.call; })[0];
       if (action === 'profile.save') {
         if (d.tz != null) mine.tz = d.tz;
+        if (d.tzLocal != null) mine.tzLocal = d.tzLocal === true;
         if (d.telegram != null) mine.telegram = d.telegram && d.telegram[0] !== '@' ? '@' + d.telegram : d.telegram;
         if (d.notify) mine.notify = d.notify;
         demoSave(db);
       }
-      return { ok: true, profile: { call: mine.call, name: mine.name, role: mine.role, status: mine.status, tz: mine.tz, telegram: mine.telegram,
+      return { ok: true, profile: { call: mine.call, name: mine.name, role: mine.role, status: mine.status, tz: mine.tz, tzLocal: !!mine.tzLocal, telegram: mine.telegram,
         email: mine.email, mobile: mine.phone, home: '', hoip: '', onRoster: true, telegramLinked: true,
         notify: mine.notify || NOTIFY_DEFAULT, priorities: ['Routine', 'Soon', 'Urgent'] } };
     }
@@ -869,6 +891,7 @@
     if (rank(me.role) >= 2) { refreshManifestCount(); loadCalendar(); } else { calState = null; renderCalChip(); }
     // Everyone starts as VELP (owner, 2026-12-09) until they choose another function.
     if (!myPick.get()) { myPick.set('VELP'); onMyFunc(); }
+    pickLocalTz(); tick();
     renderInfo();
   }
   function showSignIn(msg) {
@@ -895,6 +918,7 @@
       if (settings.remember) store.set(LS, 'vp-token', token);
       $('vp-pin').value = '';
       showSignedIn();
+      if (!settings.keepSession) sessionDefaults();
     }).catch(function (err) { say($('vp-signin-status'), err.message, 'error'); });
   });
   $('vp-signout').addEventListener('click', function () { logEvent('signout', 'Signed out', ''); signOut(); });
@@ -1009,6 +1033,13 @@
   /** VE Local Time: the zone the VE chose in Workspace Settings, otherwise this device's. */
   function validTz(tz) { try { new Intl.DateTimeFormat('en-US', { timeZone: tz }); return true; } catch (e) { return false; } }
   var localTz = settings.tz && validTz(settings.tz) ? settings.tz : deviceTz;
+  /* My Settings' time zone names as zones; "Other" has none. My Settings is kept on the
+     server, so a VE who ticks "Use this time zone for VE Local Time" keeps it on every
+     browser and reload (W3VF, 2026-12-09). Otherwise Workspace Settings, then the device. */
+  var PROFILE_TZ = { Eastern: 'America/New_York', Central: 'America/Chicago', Mountain: 'America/Denver', Arizona: 'America/Phoenix',
+    Pacific: 'America/Los_Angeles', Alaska: 'America/Anchorage', Hawaii: 'Pacific/Honolulu' };
+  function profileTz() { return (me && me.tzLocal && PROFILE_TZ[me.tz]) || ''; }
+  function pickLocalTz() { localTz = profileTz() || (settings.tz && validTz(settings.tz) ? settings.tz : deviceTz); }
   function tzAbbr(tz, d) {
     var p = fmt(tz, { timeZoneName: 'short' }).formatToParts(d).filter(function (x) { return x.type === 'timeZoneName'; })[0];
     return p ? p.value : '';
@@ -1030,8 +1061,8 @@
       t.setAttribute('datetime', d.toISOString());
       var zone = $('dash-' + c[0] + '-zone');
       if (zone) {
-        zone.textContent = tzAbbr(c[1], d) + (c[0] === 'local' && settings.tz && settings.tz !== deviceTz ? ' · set' : '');
-        zone.title = c[1] + (c[0] === 'local' ? (settings.tz ? ' (chosen in Settings)' : ' (this device)') : '');
+        zone.textContent = tzAbbr(c[1], d) + (c[0] === 'local' && localTz !== deviceTz ? ' · set' : '');
+        zone.title = c[1] + (c[0] === 'local' ? (profileTz() ? ' (from My Settings)' : settings.tz ? ' (chosen in Settings)' : ' (this device)') : '');
       }
       // Show a day only where it is not PARC's day, e.g. UTC after 6 PM Central.
       $('dash-' + c[0] + '-day').textContent = ymd(c[1]) === parcDay ? '' : fmt(c[1], { weekday: 'short', month: 'short', day: 'numeric' }).format(d);
@@ -1445,6 +1476,24 @@
     if (checkedIn()) checkIn(true);
   }
   el.myRoom.addEventListener('change', onMyFunc);
+  /*
+   * Keep My Session Settings (owner, 2026-12-09): ticked, a sign-in keeps the room, function
+   * and screen last used; clear (the default), every sign-in starts at RM0, VELP and the
+   * screen that matches it, Standard. Kept per browser, beside Check In.
+   */
+  $('vp-checkin').parentNode.insertAdjacentHTML('beforeend', '<label class="dash-check vp-keep-session">' +
+    '<input type="checkbox" id="vp-keep-session"> Keep my session settings</label>');
+  $('vp-keep-session').checked = !!settings.keepSession;
+  $('vp-keep-session').addEventListener('change', function (e) {
+    settings.keepSession = e.currentTarget.checked; saveSettings(['keepSession']);
+    logEvent('keep-session', settings.keepSession ? 'Keeps session settings' : 'Session settings reset at sign-in', '');
+  });
+  function sessionDefaults() {
+    el.myRoom.value = 'RM0';
+    myPick.set('VELP');
+    $('vp-layout').value = ''; ws.layout = '';
+    onMyFunc();
+  }
   if (checkedIn()) { $('vp-checkin').textContent = 'Update'; say($('vp-checkin-status'), '✓ Checked in', 'ok'); }
 
   /* The screen follows the VE's function: TIME, READ, or everyone else. */
@@ -1664,7 +1713,7 @@
         ? ' <span class="vp-live" data-mine="' + (isMine ? 1 : 0) + '" data-acc="' + (b.run ? Math.round(b.run.acc || 0) : 0) + '" data-since="' + (b.run && b.run.since ? b.run.since : '') + '">' +
           '<span class="vp-live__dot" aria-hidden="true"></span><span class="vp-live__t mono">' + fmtDur(isMine ? swElapsed() : liveSec(b.run)) + '</span><span class="vp-live__s"></span></span>'
         : '';
-      var st = b.status === 'In progress' ? pill((b.ve === (me && me.call) ? 'You' : b.ve) + ' testing', 'progress') + live
+      var st = b.status === 'In progress' ? pill(testingLabel(b), 'progress') + live
         : b.status === 'Done' ? pill('Done · ' + b.ve, 'verified')
         : b.status === 'Pending' ? pill('Waiting for sign-up', 'pending')
         : (ts === 'due' ? pill('Not started in portal', 'fail')
@@ -1678,6 +1727,8 @@
         '<td data-label="Applicant"><span class="vp-name">' + esc(b.name) + '</span> ' + (isYouth(b.age) ? '<span class="vp-youth">YOUTH</span>' : '') +
           (b.replacement ? ' <span class="vp-repltag">REPLACEMENT</span>' : '') +
           (b.status === 'In progress' ? ' <span class="vp-mini-status">' + esc(b.ve === (me && me.call) ? 'you' : b.ve) + '</span>' : '') +
+          // Booked on Calendly under another name than ExamTools has (owner, 2026-12-09).
+          (b.bookedAs ? '<span class="vp-sub vp-booked">Booked as ' + esc(b.bookedAs) + '</span>' : '') +
           '<span class="vp-sub">' + [b.callsign ? '<span class="mono">' + esc(b.callsign) + '</span>' : 'No call sign', esc(where)].filter(Boolean).join(' · ') + '</span></td>' +
         '<td data-label="Exam">' + (b.exams.length ? examBadges(b.exams) : '<span class="dash-tag">—</span>') + '</td>' +
         '<td data-label="FRN · PIN" class="mono vp-col-x">' + (b.frn === undefined && b.pin === undefined && !b.replacement
@@ -1981,7 +2032,7 @@
       if (etFrame.getAttribute('src') !== etUrl()) etFrame.setAttribute('src', etUrl());
       if (!quiet) etPane.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     }
-    if (settings.etOn !== on) { settings.etOn = on; store.set(LS, 'vp-settings', settings); }
+    if (settings.etOn !== on) { settings.etOn = on; saveSettings(['etOn']); }
     if (!quiet) logEvent('examtools', on ? 'Added ExamTools pane' : 'Removed ExamTools pane', etUrl());
   }
   $('vp-et-toggle').addEventListener('click', function () { etShow(etPane.hidden); });
@@ -2007,6 +2058,12 @@
     $('dash-remember').checked = !!settings.remember;
     fillTz();
     $('dash-tz').value = settings.tz && validTz(settings.tz) ? settings.tz : '';
+    // While My Settings sets VE Local Time, this choice has no effect: say so.
+    var note = $('dash-tz-note');
+    if (!note) { $('dash-tz').insertAdjacentHTML('afterend', '<p class="dash-hint" id="dash-tz-note" hidden></p>'); note = $('dash-tz-note'); }
+    var pt = profileTz();
+    $('dash-tz').disabled = !!pt; note.hidden = !pt;
+    note.textContent = pt ? 'VE Local Time uses the time zone in My Settings (' + me.tz + '). Clear "Use this time zone for VE Local Time" there to choose one here.' : '';
     $('dash-et-url').value = settings.etUrl || '';
     setDlg.showModal();
   }
@@ -2045,13 +2102,13 @@
     settings.size = $('dash-text-size').value;
     settings.remember = $('dash-remember').checked;
     var tz = $('dash-tz').value;
-    settings.tz = tz && validTz(tz) ? tz : '';
-    localTz = settings.tz || deviceTz;
+    if (!$('dash-tz').disabled) settings.tz = tz && validTz(tz) ? tz : '';
+    pickLocalTz();
     var et = $('dash-et-url').value.trim();
     var etChanged = (settings.etUrl || '') !== (/^https:\/\//i.test(et) ? et : '');
     settings.etUrl = /^https:\/\//i.test(et) ? et : '';
     if (etChanged && !etPane.hidden) etShow(true, true);
-    store.set(LS, 'vp-settings', settings);
+    saveSettings(['telegram', 'zoom', 'size', 'remember', 'tz', 'etUrl']);
     tick();
     if (settings.zoom) zoomA.href = settings.zoom;
     document.documentElement.setAttribute('data-dash-size', settings.size);
@@ -2119,6 +2176,17 @@
     if (r.status === 'Scheduled' && Date.now() - new Date(r.scheduled).getTime() > 15 * 60000) f.push('Not started');
     if (!r.applicant) f.push('No name');
     return f;
+  }
+  /**
+   * Who has an exam in progress: "TIME AI1U · READ WV2P" from the functions recorded on it
+   * (owner, 2026-12-09), or "AI1U testing" when no one has recorded TIME or READ.
+   */
+  function testingLabel(b) {
+    var who = function (c) { return c === (me && me.call) ? 'You' : c; };
+    var j = b.jobs || {};
+    var parts = ['TIME', 'READ'].filter(function (f) { return j[f] && j[f].length; })
+      .map(function (f) { return f + ' ' + j[f].map(who).join('/'); });
+    return parts.length ? parts.join(' · ') : who(b.ve) + ' testing';
   }
   function pill(text, kind) { return '<span class="vp-pill vp-pill--' + kind + '">' + esc(text) + '</span>'; }
 
@@ -2830,6 +2898,7 @@
         return '<dt>' + esc(f[0]) + '</dt><dd>' + esc(f[1]) + '</dd>';
       }).join('');
       $('vp-me-tz').value = p.tz || 'Central';
+      tzLocalBox().checked = !!p.tzLocal; syncTzLocalBox();
       $('vp-me-telegram').value = p.telegram || '';
       var note = { telegram: p.telegramLinked ? '' : 'Open a private chat with the PARC bot to receive Telegram messages.',
         email: p.email ? '' : 'No email address on the VE Roster.', sms: p.mobile ? '' : 'No mobile number on the VE Roster.',
@@ -2848,9 +2917,30 @@
     var st = $('vp-me-status'), n = {};
     qsa('#vp-me-notify select').forEach(function (sel) { n[sel.getAttribute('data-channel')] = sel.value; });
     say(st, 'Saving…');
-    call('profile.save', { tz: $('vp-me-tz').value, telegram: $('vp-me-telegram').value.trim(), notify: n })
-      .then(function () { say(st, 'Saved.', 'ok'); }).catch(function (err) { say(st, err.message, 'error'); });
+    var tz = $('vp-me-tz').value, tzLocal = tzLocalBox().checked;
+    call('profile.save', { tz: tz, tzLocal: tzLocal, telegram: $('vp-me-telegram').value.trim(), notify: n })
+      .then(function () {
+        if (me) { me.tz = tz; me.tzLocal = tzLocal; }
+        pickLocalTz(); tick();
+        say(st, 'Saved.', 'ok');
+      }).catch(function (err) { say(st, err.message, 'error'); });
   });
+  /** "Use this time zone for VE Local Time", under My Settings' time zone (added here, not in the page). */
+  function tzLocalBox() {
+    var box = $('vp-me-tzlocal');
+    if (!box) {
+      $('vp-me-tz').insertAdjacentHTML('afterend', '<label class="dash-check" style="margin-top:var(--sp-2)">' +
+        '<input type="checkbox" id="vp-me-tzlocal"> Use this time zone for VE Local Time</label>');
+      box = $('vp-me-tzlocal');
+      $('vp-me-tz').addEventListener('change', syncTzLocalBox);
+    }
+    return box;
+  }
+  /** "Other" is no zone the clock can show. */
+  function syncTzLocalBox() {
+    var b = tzLocalBox(), ok = !!PROFILE_TZ[$('vp-me-tz').value];
+    b.disabled = !ok; if (!ok) b.checked = false;
+  }
 
   /* =================================================== TEAM LEAD: phonebook */
   var contacts = [];
