@@ -463,7 +463,7 @@
     return Object.keys(seen).length;
   }
   /** Bookings with what VEs need to see: who has the applicant and how far along. No scores. */
-  function withStatus(bookings, results, crew) {
+  function withStatus(bookings, results, crew, obs) {
     // As the server: TIME and READ from the functions recorded on each exam.
     var jobs = {};
     (crew || []).forEach(function (x) {
@@ -484,6 +484,7 @@
         run: r.status === 'In progress' ? (r.run || { acc: 0, since: new Date(r.started).getTime() }) : null } : { status: 'Waiting' });
       if (!o.sq && r && r.sq) { o.sq = r.sq; o.sqBy = r.ve; }
       o.jobs = jobs[b.id] || null;
+      o.notes = (obs || []).filter(function (x) { return x.key === b.id; }).length;
       return o;
     }).sort(function (a, c) { return a.start < c.start ? -1 : 1; });
   }
@@ -524,7 +525,7 @@
     }
     if (action === 'schedule.list') {
       var lead = rank(me.role) >= 1, from = d.from || d.date, to = d.to || d.date;
-      var list = withStatus(db.bookings.filter(function (b) { return b.date >= from && b.date <= to; }), db.results, db.crew);
+      var list = withStatus(db.bookings.filter(function (b) { return b.date >= from && b.date <= to; }), db.results, db.crew, db.obs);
       (db.repl || []).forEach(function (x) {
         if (x.status === 'Canceled' || x.date < from || x.date > to) return;
         if (db.bookings.some(function (b) { return b.replId === x.id; })) return;
@@ -625,6 +626,17 @@
       return { ok: true };
     }
     if (action === 'log') return { ok: true };
+    if (action === 'overlord.history') {
+      demoNeed('Overlord');
+      var inR = function (at) { var dd = centralDate(new Date(at)); return (!d.from || dd >= d.from) && (!d.to || dd <= d.to); };
+      return { ok: true, entries: db.obs.filter(function (o) { return inR(o.at); }).map(function (o) {
+        return { at: o.at, source: 'note', call: o.call, name: o.name, what: o.applicant, details: o.text };
+      }).concat((db.audit || []).filter(function (x) { return inR(x.at) && x.action !== 'obs.add'; }).map(function (x) {
+        return { at: x.at, source: 'activity', call: x.call, name: x.name, role: x.role, what: x.what || x.action, details: x.details };
+      })).concat([{ at: new Date(Date.now() - 3600e3).toISOString(), source: 'profile', call: 'KD0XAB', name: 'Demo Admin', what: 'KD0XAC: tz', details: 'Eastern → Central' },
+        { at: new Date(Date.now() - 7200e3).toISOString(), source: 'sheet', call: 'PARC bot', name: '', what: 'Demo Applicant · ' + centralDate(), details: 'NOTES: (blank) → VE note KD0XAB: Demo note · portal exam note' }])
+        .sort(function (a, c) { return a.at < c.at ? 1 : -1; }) };
+    }
     if (action === 'activity.list') {
       demoNeed('Admin');
       return { ok: true, log: (db.audit || []).filter(function (x) {
@@ -957,6 +969,51 @@
     });
   }
 
+  /* --------------------------- Overlord History tab and the Exam Notes window */
+  // Added from here so the page needs no change of its own (owner, 2026-12-09).
+  (function addHistoryTab() {
+    if ($('tab-history')) return;
+    var after = $('tab-activity');
+    after.insertAdjacentHTML('afterend', '<button type="button" class="vp-tab" role="tab" id="tab-history" aria-controls="panel-history" aria-selected="false" data-min-role="Overlord" hidden>History</button>');
+    $('panel-activity').insertAdjacentHTML('afterend',
+      '<section class="vp-panel" id="panel-history" role="tabpanel" aria-labelledby="tab-history" tabindex="-1" hidden>' +
+      '<div class="vp-toolbar">' +
+        '<div class="vp-field"><label class="dash-label" for="vp-his-from">From</label><input class="dash-input" id="vp-his-from" type="date"></div>' +
+        '<div class="vp-field"><label class="dash-label" for="vp-his-to">To</label><input class="dash-input" id="vp-his-to" type="date"></div>' +
+        '<div class="vp-field"><label class="dash-label" for="vp-his-src">Record</label><select class="dash-input dash-select" id="vp-his-src">' +
+          '<option value="">All Records</option><option value="note">Exam Notes</option><option value="activity">Portal Activity</option>' +
+          '<option value="profile">VE Profile Changes</option><option value="sheet">Applicant Sheet Changes (Bot)</option></select></div>' +
+        '<div class="vp-field"><label class="dash-label" for="vp-his-ve">By</label><select class="dash-input dash-select" id="vp-his-ve"><option value="">Everyone</option></select></div>' +
+        '<div class="vp-field" style="flex:1 1 14rem"><label class="dash-label" for="vp-his-q">Search</label>' +
+          '<input class="dash-input" id="vp-his-q" type="search" placeholder="Applicant, call sign, note, change…" autocomplete="off"></div>' +
+        '<div class="vp-toolbar__end"><span class="vp-sync" id="vp-his-sync" role="status" aria-live="polite"></span>' +
+          '<button type="button" class="btn" id="vp-his-refresh">Refresh</button><button type="button" class="btn" id="vp-his-export">Export CSV</button></div>' +
+      '</div>' +
+      '<div class="dash-card"><div class="dash-card__head"><h2 id="vp-his-h">History</h2><span><span class="vp-role vp-role--overlord">Overlord view</span> <span class="dash-tag" id="vp-his-tag"></span></span></div>' +
+        '<div class="vp-table-wrap vp-act-wrap"><table class="vp-table vp-table--stack" aria-labelledby="vp-his-h">' +
+          '<thead><tr><th scope="col">When (CT)</th><th scope="col">Record</th><th scope="col">By</th><th scope="col">What</th><th scope="col">Details</th></tr></thead>' +
+          '<tbody id="vp-his-body"></tbody></table></div>' +
+        '<p class="dash-hint">Every Exam Note, every portal action, every change to a VE profile, and every change the PARC bot made to the Applicants tab, with who made it and when. ' +
+          'Nothing here can be edited or deleted from the portal.</p></div></section>');
+    document.body.insertAdjacentHTML('beforeend',
+      '<dialog class="dash-dialog vp-dialog--wide" id="vp-notes" aria-labelledby="vp-notes-h">' +
+        '<div class="dash-card__head"><h2 id="vp-notes-h">Exam Notes</h2></div>' +
+        '<p class="dash-hint" id="vp-notes-sub"></p>' +
+        '<ol class="vp-obs__list" id="vp-notes-list"></ol>' +
+        '<label class="dash-label" for="vp-notes-text">Add a Note</label>' +
+        '<textarea class="dash-input vp-obs__text" id="vp-notes-text" rows="3" maxlength="1000" placeholder="Saved to the exam record and the Applicants sheet with your call sign, name and the time."></textarea>' +
+        '<p class="dash-status" id="vp-notes-status" role="status" aria-live="polite"></p>' +
+        '<div class="dash-row"><button type="button" class="btn" id="vp-notes-add">Add Note</button>' +
+          '<button type="button" class="btn btn--primary" id="vp-notes-close">Close</button></div>' +
+      '</dialog>');
+    // The Applicant window (Session Board) can add notes too, before or after the exam.
+    var crewObs = $('vp-crew-obs');
+    if (crewObs) crewObs.insertAdjacentHTML('afterend',
+      '<div class="vp-crew__note"><label class="sr-only" for="vp-crew-note">New exam note</label>' +
+      '<textarea class="dash-input vp-obs__text" id="vp-crew-note" rows="2" maxlength="1000" placeholder="Add a note to this exam. Saved with your call sign, name and the time."></textarea>' +
+      '<button type="button" class="btn" id="vp-crew-note-add">Add Note</button></div>');
+  })();
+
   /* ------------------------------------------------------------------ tabs */
   var tabs = Array.prototype.slice.call(document.querySelectorAll('.vp-tab'));
   function selectTab(tab) {
@@ -978,6 +1035,7 @@
     if (id === 'tab-pageout') { loadPageoutForm(); loadPageouts(); }
     if (id === 'tab-calendar') loadCalendar();
     if (id === 'tab-activity') loadActivity();
+    if (id === 'tab-history') loadHistory();
     if (id === 'tab-profile') loadProfile();
   }
   tabs.forEach(function (t) {
@@ -1629,6 +1687,59 @@
       .catch(function (err) { say(sync, err.message, 'error'); });
   });
 
+  /* Exam Notes stay open after the exam closes (owner, 2026-12-09): any VE can read and add
+     them from the Notes button on Session Applicants, before, during or after the exam. */
+  function notesBtn(b) {
+    if (!b || !b.id || b.replacement && !b.exams.length) return '';
+    var n = +b.notes || 0;
+    return '<button type="button" class="btn vp-notes-btn" data-notes="' + esc(b.id) + '" aria-label="Exam Notes for ' + esc(b.name) + (n ? ', ' + n + ' saved' : '') + '">' +
+      'Notes' + (n ? ' <span class="vp-count vp-count--quiet">' + n + '</span>' : '') + '</button>';
+  }
+  var notesFor = null;
+  function openNotes(b) {
+    if (!b) return;
+    notesFor = b;
+    $('vp-notes-h').textContent = 'Exam Notes: ' + b.name;
+    $('vp-notes-sub').textContent = [dayLabel(b.date, true), b.session ? sessionLabel(b.session) : '', (b.exams || []).join(', ')].filter(Boolean).join(' · ');
+    $('vp-notes-text').value = '';
+    say($('vp-notes-status'), '');
+    $('vp-notes-list').innerHTML = '<li class="vp-empty">Loading…</li>';
+    $('vp-notes').showModal();
+    loadNotesFor(b);
+  }
+  function loadNotesFor(b) {
+    return call('obs.list', { key: b.id }).then(function (res) {
+      if (notesFor !== b) return;
+      var list = res.notes || [];
+      $('vp-notes-list').innerHTML = obsHtml(list);
+      if (b.notes !== list.length) { b.notes = list.length; renderSchedule(); }
+    }).catch(function (err) { say($('vp-notes-status'), err.message, 'error'); });
+  }
+  /** Saves one note on an exam; the same record the workspace's Exam Notes use. */
+  function addNote(key, bookingId, applicant, date, slot, box, status) {
+    var t = box.value.trim();
+    if (!t) { box.focus(); return Promise.resolve(false); }
+    say(status, 'Saving…');
+    return call('obs.add', { key: key, bookingId: bookingId || '', applicant: applicant, date: date, slot: slot, text: t })
+      .then(function () { box.value = ''; say(status, '✓ Saved to the exam record', 'ok'); return true; })
+      .catch(function (err) { say(status, err.message, 'error'); return false; });
+  }
+  $('vp-notes-add').addEventListener('click', function () {
+    var b = notesFor; if (!b) return;
+    addNote(b.id, b.id, b.name, b.date, b.session, $('vp-notes-text'), $('vp-notes-status')).then(function (ok) {
+      if (!ok) return;
+      loadNotesFor(b);
+      if (examKey() === b.id) loadObs();
+    });
+  });
+  $('vp-notes-close').addEventListener('click', function () { $('vp-notes').close(); notesFor = null; });
+  $('vp-crew-note-add').addEventListener('click', function () {
+    var r = crewRow; if (!r) return;
+    addNote(crewKey(r), r.bookingId, r.applicant, r.date || $('vp-board-date').value, r.slot, $('vp-crew-note'), $('vp-crew-status')).then(function (ok) {
+      if (ok) call('obs.list', { key: crewKey(r) }).then(function (res) { $('vp-crew-obs').innerHTML = obsHtml(res.notes || []); }).catch(function () {});
+    });
+  });
+
   /* ======================================== session applicants: day or week */
   var bookings = [], weekOpen = false, jumpPending = true;
   var schedWrap = document.querySelector('.vp-roster-wrap');
@@ -1737,7 +1848,7 @@
         '<td data-label="SQ · Age" class="vp-col-x">' + (b.sq ? esc(sqText(b.sq)) : '<span class="vp-sqtag is-needed">SQ Needed</span>') +
           '<span class="vp-sub mono">Age ' + esc(ageOut(b.age)) + '</span></td>' +
         '<td data-label="Status" class="vp-col-s">' + st + '</td>' +
-        '<td class="actions">' + btns + '</td></tr>';
+        '<td class="actions">' + btns + (btns ? ' ' : '') + notesBtn(b) + '</td></tr>';
     });
     body.innerHTML = html;
     tickLive();
@@ -1804,6 +1915,8 @@
       (b.exams.length > 1 ? ' Booked for ' + b.exams.join(', ') + ': save each element as its own exam.' : ''), 'ok');
   }
   $('vp-sched-list').addEventListener('click', function (e) {
+    var nb = e.target.closest('[data-notes]');
+    if (nb) { openNotes(bookings.filter(function (x) { return x.id === nb.getAttribute('data-notes'); })[0]); return; }
     var btn = e.target.closest('[data-load]'); if (!btn) return;
     var b = bookings.filter(function (x) { return x.id === btn.getAttribute('data-load'); })[0]; if (!b) return;
     var examCode = btn.getAttribute('data-exam');
@@ -3529,6 +3642,56 @@
     var rows = [['When (UTC)', 'Call sign', 'Name', 'Role', 'Action', 'What', 'Details']];
     activityRows().forEach(function (x) { rows.push([x.at, x.call, x.name, x.role, x.action, x.what, x.details]); });
     download('PARC-activity-' + $('vp-act-from').value + '-to-' + $('vp-act-to').value + '.csv', csv(rows), 'text/csv');
+  });
+
+  /* ============================================= Overlord: History (read only) */
+  var hisList = [];
+  var HIS_SOURCE = { note: 'Exam Note', activity: 'Portal Activity', profile: 'VE Profile Change', sheet: 'Applicant Sheet (Bot)' };
+  $('vp-his-from').value = addDays(centralDate(), -6);
+  $('vp-his-to').value = centralDate();
+  function loadHistory() {
+    var sync = $('vp-his-sync');
+    say(sync, 'Loading…');
+    return call('overlord.history', { from: $('vp-his-from').value, to: $('vp-his-to').value }).then(function (res) {
+      hisList = res.entries || [];
+      var who = {};
+      hisList.forEach(function (x) { if (x.call) who[x.call] = who[x.call] || x.name || ''; });
+      var sel = $('vp-his-ve'), keep = sel.value;
+      fillSelect(sel, Object.keys(who).sort().map(function (c) { return [c, c + (who[c] ? ' ' + who[c] : '')]; }), 'Everyone');
+      sel.value = keep;
+      renderHistory();
+      say(sync, 'Updated ' + new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }), 'ok');
+    }).catch(function (err) { say(sync, err.message, 'error'); });
+  }
+  function historyRows() {
+    var src = $('vp-his-src').value, ve = $('vp-his-ve').value, q = $('vp-his-q').value.trim().toLowerCase();
+    return hisList.filter(function (x) {
+      if (src && x.source !== src) return false;
+      if (ve && x.call !== ve) return false;
+      if (q && [x.call, x.name, x.role, x.what, x.details, x.where].join(' ').toLowerCase().indexOf(q) < 0) return false;
+      return true;
+    });
+  }
+  function renderHistory() {
+    var rows = historyRows();
+    $('vp-his-tag').textContent = rows.length + ' of ' + hisList.length + ' entries';
+    $('vp-his-body').innerHTML = rows.length ? rows.map(function (x) {
+      var when = new Date(x.at).toLocaleString('en-US', { timeZone: CENTRAL, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+      return '<tr class="vp-his--' + esc(x.source) + '"><td data-label="When" class="num">' + esc(when) + '</td>' +
+        '<td data-label="Record"><span class="vp-his-src">' + esc(HIS_SOURCE[x.source] || x.source) + '</span></td>' +
+        '<td data-label="By"><span class="call">' + esc(x.call || '—') + '</span><span class="vp-sub">' + esc([x.name, x.role].filter(Boolean).join(' · ')) + '</span></td>' +
+        '<td data-label="What"><strong>' + esc(x.what || '') + '</strong>' + (x.where ? '<span class="vp-sub">' + esc(x.where) + '</span>' : '') + '</td>' +
+        '<td data-label="Details">' + esc(x.details || '') + '</td></tr>';
+    }).join('') : '<tr><td colspan="5"><p class="vp-empty">Nothing recorded for these dates.</p></td></tr>';
+  }
+  ['vp-his-from', 'vp-his-to'].forEach(function (id) { $(id).addEventListener('change', loadHistory); });
+  ['vp-his-src', 'vp-his-ve'].forEach(function (id) { $(id).addEventListener('change', renderHistory); });
+  $('vp-his-q').addEventListener('input', renderHistory);
+  $('vp-his-refresh').addEventListener('click', loadHistory);
+  $('vp-his-export').addEventListener('click', function () {
+    var rows = [['When (UTC)', 'Record', 'Call sign', 'Name', 'Role', 'What', 'Session', 'Details']];
+    historyRows().forEach(function (x) { rows.push([x.at, HIS_SOURCE[x.source] || x.source, x.call, x.name, x.role || '', x.what, x.where || '', x.details]); });
+    download('PARC-history-' + $('vp-his-from').value + '-to-' + $('vp-his-to').value + '.csv', csv(rows), 'text/csv');
   });
 
   /* ----------------------------------------------------------------- start */

@@ -570,3 +570,13 @@
 
 /* /needves, on the VE Page-Out tab. */
 .vp-nv-h { margin-top: var(--sp-5); padding-top: var(--sp-4); border-top: 1px solid var(--line); }
+
+/* Exam Notes after the exam (owner, 2026-12-09): the Notes button on Session Applicants,
+   the add-note box in the Applicant window, and the Overlord History tab. */
+.vp-notes-btn .vp-count { margin-left: .25rem; }
+.vp-crew__note { display: flex; gap: .5rem; align-items: flex-start; margin: .5rem 0 1rem; }
+.vp-crew__note textarea { flex: 1 1 auto; min-width: 0; }
+#vp-notes .vp-obs__text { width: 100%; box-sizing: border-box; }
+.vp-his-src { font-size: .8125rem; font-weight: 600; white-space: nowrap; }
+.vp-his--note .vp-his-src { color: var(--parc-red); }
+@media (max-width: 40rem) { .vp-crew__note { flex-direction: column; align-items: stretch; } }
