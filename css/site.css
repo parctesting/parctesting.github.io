@@ -254,6 +254,13 @@ body { overflow-wrap: break-word; }
 
 /* ---------- site header & banner ---------------------------------------- */
 .site-header { background: var(--surface); box-shadow: var(--shadow-1); }
+/* Site-wide notice above the banner (SITE.notice in tools/site-data.mjs). */
+.site-notice {
+  background: var(--warn-bg); color: var(--ink);
+  border-bottom: 3px solid var(--warn-edge); padding: var(--sp-3) var(--sp-4);
+}
+.site-notice p { max-width: 72rem; margin: 0 auto; font-size: inherit; line-height: 1.5; }
+.site-notice a { color: inherit; font-weight: 700; text-decoration: underline; white-space: nowrap; }
 
 .site-banner { display: block; line-height: 0; background: var(--parc-red); }
 .site-banner img { width: 100%; display: block; object-fit: cover; }

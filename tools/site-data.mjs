@@ -31,6 +31,15 @@ function originFromCNAME() {
 }
 
 export const SITE = {
+  /* A site-wide notice above the banner on every page, or null for none. Set
+     with the owner's approval; remove it when the situation ends, then run
+     tools/retheme.mjs. Added 2026-12-09 for the FCC filing delays. */
+  notice: {
+    title: 'FCC License Processing Delays',
+    text: 'Technical problems with FCC filing systems are delaying new licenses and upgrades. No action is required for applications already submitted.',
+    href: 'https://www.arrl.org/news/fcc-amateur-radio-license-processing-delays',
+    linkText: 'Read the ARRL Notice',
+  },
   name: 'PARC Radio & Technology',
   short: 'PARC',
   /* Override per build so canonical tags, Open Graph URLs and the sitemap all

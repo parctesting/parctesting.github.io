@@ -156,9 +156,20 @@ ${NAV.map(item).join('\n')}
       </ul>`;
 }
 
+function noticeHtml() {
+  const n = SITE.notice;
+  if (!n) return '';
+  return `
+<aside class="site-notice" aria-label="Notice">
+  <p><strong>${esc(n.title)}.</strong> ${esc(n.text)}
+    <a href="${esc(n.href)}">${esc(n.linkText)}</a></p>
+</aside>
+`;
+}
+
 export function buildHeader(rel) {
   return `<a class="skip-link" href="#main">Skip to content</a>
-
+${noticeHtml()}
 <header class="site-header">
   <a class="site-banner" href="${link(rel, '/')}" aria-label="${esc(SITE.name)} home">
     <picture>
