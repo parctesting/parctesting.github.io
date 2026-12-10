@@ -260,7 +260,14 @@
    other panels side by side below in their usual order. */
 .vp-work[data-layout="read"] { grid-template-columns: minmax(17rem, 1fr) minmax(0, 1.7fr) minmax(19rem, 1.1fr);
   grid-template-areas: "cur cur cur" "s1 s1 s1" "et et et" "s2 s3 s4"; }
-.vp-work.is-reader-focus { grid-template-columns: minmax(0, 1fr) !important; grid-template-areas: "cur" "s1" "s2" "s3" "s4" "et" !important; }
+/* MAIN ROOM: the standard panels; a Team Lead gets Setup down the right side. */
+.vp-work[data-layout="main"] { grid-template-columns: minmax(20rem, 25rem) minmax(0, 1fr); grid-template-areas: "s1 s2" "s3 s4" "et et"; }
+/* With Setup: Session Applicants across the top, Applicant and Exam Details under it,
+   the script below them, and Setup down the whole right side. */
+.vp-work[data-layout="main"].has-setup { grid-template-columns: minmax(18rem, 1fr) minmax(0, 1.25fr) minmax(24rem, 28rem);
+  grid-template-areas: "s2 s2 su" "s1 s3 su" "s4 s4 su" "et et su"; }
+.vp-work.is-reader-focus { grid-template-columns: minmax(0, 1fr) !important; grid-template-areas: "cur" "s1" "s2" "s3" "s4" "su" "et" !important; }
+.vp-su { grid-area: su; min-width: 0; align-self: start; border-top: 3px solid var(--au-orange); }
 .vp-cur { grid-area: cur; }
 .vp-et { grid-area: et; min-width: 0; }
 .vp-work:not([data-layout="read"]) > .vp-cur { display: none; }
@@ -272,10 +279,12 @@
 @media (max-width: 75rem) {
   .vp-work[data-layout="time"] { grid-template-columns: minmax(19rem, 23rem) minmax(0, 1fr); grid-template-areas: "s1 s2" "s4 s2" "s3 s3" "et et"; }
   .vp-work[data-layout="read"] { grid-template-columns: minmax(17rem, 1fr) minmax(0, 1.4fr); grid-template-areas: "cur cur" "s1 s1" "et et" "s2 s4" "s3 s3"; }
+  .vp-work[data-layout="main"].has-setup { grid-template-columns: minmax(18rem, 1fr) minmax(0, 1.25fr); grid-template-areas: "s2 s2" "su su" "s1 s3" "s4 s4" "et et"; }
 }
 @media (max-width: 64rem) {
   .vp-work[data-layout] { grid-template-columns: minmax(0, 1fr); grid-template-areas: "s1" "s2" "s3" "s4" "et"; }
   .vp-work[data-layout="read"] { grid-template-areas: "cur" "s1" "et" "s2" "s3" "s4"; }
+  .vp-work[data-layout="main"].has-setup { grid-template-columns: minmax(0, 1fr); grid-template-areas: "s1" "s2" "su" "s3" "s4" "et"; }
 }
 
 /* Panel controls: ⠿ drag, ⇄ move, ⧉ pop out. */
@@ -580,3 +589,60 @@
 .vp-his-src { font-size: .8125rem; font-weight: 600; white-space: nowrap; }
 .vp-his--note .vp-his-src { color: var(--parc-red); }
 @media (max-width: 40rem) { .vp-crew__note { flex-direction: column; align-items: stretch; } }
+
+/* ======================= Main Room Setup (Pre-Load) ======================== */
+.vp-su__form { display: grid; gap: var(--sp-2); }
+.vp-su__form[hidden] { display: none; }
+.vp-su__who { padding-bottom: var(--sp-2); border-bottom: 1px solid var(--line); }
+.vp-su__name { margin: 0; font-size: var(--step-2); font-weight: 800; line-height: 1.15; overflow-wrap: anywhere; }
+.vp-su__meta { margin: var(--sp-1) 0 0; font-size: var(--step--1); color: var(--ink-2); }
+.vp-su__set { margin: 0; padding: 0; border: 0; min-width: 0; }
+.vp-su__set legend { padding: 0; margin-bottom: var(--sp-1); font-size: var(--step--1); font-weight: 800; text-transform: uppercase; letter-spacing: .06em; color: var(--ink-2); }
+.vp-su__grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--sp-2); align-items: start; }
+.vp-su__grid--name { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1.3fr) minmax(0, .6fr); }
+.vp-su__wide { grid-column: 1 / -1; }
+.vp-su__pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--sp-2); }
+.vp-su .dash-label { margin-top: 0; }
+.vp-su .dash-input { font-size: var(--step-0); font-weight: 600; }
+.vp-su #vp-su-sqother, .vp-su #vp-su-vecother { margin-top: var(--sp-1); }
+/* What it was: small, under the new value. */
+.vp-su__was:empty { display: none; }
+.vp-su-old { display: block; font-size: var(--step--1); color: var(--ink-2); line-height: 1.3; overflow-wrap: anywhere; }
+.vp-su__was .vp-su-old { text-decoration: line-through; text-decoration-color: var(--line-2); }
+.vp-su-by { font-size: .85em; color: var(--ink-2); font-weight: 400; text-decoration: none; display: inline-block; }
+.vp-seg { display: flex; flex-wrap: wrap; gap: 4px; }
+.vp-seg label { position: relative; display: inline-flex; }
+.vp-seg input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+.vp-seg span { display: inline-flex; align-items: center; min-height: 2.1rem; padding: 0 var(--sp-2); border: 1px solid var(--control-border);
+  border-radius: var(--radius-sm); background: var(--surface); font-size: var(--step--1); font-weight: 700; cursor: pointer; }
+.vp-seg input:checked + span { background: var(--ink); border-color: var(--ink); color: var(--surface); }
+.vp-seg input:focus-visible + span { outline: 3px solid var(--focus); outline-offset: 2px; }
+.vp-su__handi { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.vp-su__handi .dash-input { flex: 1 1 10rem; width: auto; }
+.vp-su__notes { min-height: 4.5rem; resize: vertical; }
+.vp-su__go { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); position: sticky; bottom: 0; padding: var(--sp-2) 0; background: var(--surface); }
+.dash .vp-su__setbtn { min-width: 7rem; font-size: var(--step-1); font-weight: 800; letter-spacing: .08em; }
+.vp-su__hist { font-size: var(--step--1); }
+.vp-su__hist ol { margin: var(--sp-1) 0 0; padding-left: 1.2em; }
+.vp-su__hist li { margin-bottom: var(--sp-1); }
+.vp-su__hist .vp-sub { display: block; }
+/* In Session Applicants */
+.dash .vp-su-btn.is-on { background: var(--au-orange); border-color: var(--au-orange); color: #000; }
+tr.is-setup > td { box-shadow: inset 0 0 0 9999px color-mix(in srgb, var(--au-orange) 10%, transparent); }
+tr.is-setup > td:first-child { box-shadow: inset 4px 0 0 var(--au-orange), inset 0 0 0 9999px color-mix(in srgb, var(--au-orange) 10%, transparent); }
+.vp-su-line { display: flex; flex-wrap: wrap; gap: 3px; align-items: center; margin-top: 2px; }
+.vp-su-chip { display: inline-block; padding: 0 .4em; border: 1px solid var(--line-2); border-radius: var(--radius-sm); font-size: var(--step--1);
+  font-weight: 700; line-height: 1.5; white-space: nowrap; }
+.vp-su-chip--room { background: var(--au-blue-ink); border-color: var(--au-blue-ink); color: #fff; }
+.vp-su__where { padding: var(--sp-2); border: 2px solid var(--au-blue-ink); border-radius: var(--radius-sm); }
+.vp-su__where legend { padding: 0 var(--sp-1); }
+.dash .vp-su .vp-su__age { width: 4.5em; max-width: 4.5em; text-align: center; }
+.vp-su-chip--code { background: var(--ink); border-color: var(--ink); color: var(--surface); font-family: var(--font-mono); }
+.vp-su-chip--handi { border-color: var(--au-blue-ink); color: var(--au-blue-ink); }
+.vp-su-chip--st { border-color: var(--parc-red); color: var(--parc-red); }
+.vp-su-chip--note { background: #FFE58A; border-color: #C9A400; color: #000; cursor: help; }
+/* For the room that takes the applicant */
+.vp-su-alert { margin: var(--sp-2) 0; padding: var(--sp-2) var(--sp-3); border-left: 4px solid var(--au-orange); background: var(--surface-2, rgba(232,119,34,.08)); }
+.vp-su-alert p { margin: 0; }
+.vp-su-alert__note { margin-top: var(--sp-1) !important; font-weight: 700; white-space: pre-wrap; }
+@media (max-width: 30rem) { .vp-su__grid--name { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }

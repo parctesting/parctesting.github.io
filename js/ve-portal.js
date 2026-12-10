@@ -62,6 +62,30 @@
   function sqValid(v) { v = String(v || ''); return SQ.some(function (x) { return x[0] === v; }) || /^OTHER:\S/.test(v); }
   var SESSION_NAME = {};
   SESSIONS.forEach(function (s) { SESSION_NAME[s[0]] = s[1]; });
+
+  /* Main Room Setup (Pre-Load). A booking's setup is every SET on it, oldest first. */
+  var SETUP_CODE = { F: 'Foxtrot', I: 'India', R: 'Romeo', S: 'Sierra', D: 'Delta' };
+  function suLatest(b) { var l = b && b.setup; return l && l.length ? l[l.length - 1] : null; }
+  function suName(d) { return d ? [d.first, d.middle, d.last, d.suffix].filter(Boolean).join(' ') : ''; }
+  function splitName(full) {
+    var t = String(full || '').trim().split(/\s+/).filter(Boolean), suffix = '';
+    if (t.length > 2 && /^(jr|sr|ii|iii|iv|v|vi)\.?$/i.test(t[t.length - 1])) suffix = t.pop();
+    else if (t.length > 1 && /,$/.test(t[t.length - 2]) && /^(jr|sr|ii|iii|iv|v|vi)\.?$/i.test(t[t.length - 1])) { suffix = t.pop(); t[t.length - 1] = t[t.length - 1].replace(/,$/, ''); }
+    return { first: t[0] || '', middle: t.length > 2 ? t.slice(1, -1).join(' ') : '', last: t.length > 1 ? t[t.length - 1] : '', suffix: suffix };
+  }
+  /** Small chips for what was set: status code, Foreign, VEC, HandiHam, applicant status, a note. */
+  function suChips(su) {
+    if (!su) return '';
+    var d = su.data || {}, c = [];
+    if (d.aroom || d.aphase) c.push('<span class="vp-su-chip vp-su-chip--room" title="Where the applicant is">' + esc([d.aroom, d.aphase].filter(Boolean).join(' · ')) + '</span>');
+    if (d.code) c.push('<span class="vp-su-chip vp-su-chip--code" title="Setup Status: ' + esc(SETUP_CODE[d.code] || '') + '">' + esc(d.code) + '</span>');
+    if (d.origin === 'F') c.push('<span class="vp-su-chip">Foreign</span>');
+    if (d.vec && d.vec !== 'ARRL') c.push('<span class="vp-su-chip">' + esc(d.vec === 'Other' ? (d.vecOther || 'Other VEC') : d.vec) + '</span>');
+    if (d.handiham) c.push('<span class="vp-su-chip vp-su-chip--handi">HandiHam' + (d.handi ? ' · ' + esc(d.handi) : '') + '</span>');
+    if (d.astatus && d.astatus !== 'Scheduled') c.push('<span class="vp-su-chip vp-su-chip--st">' + esc(d.astatus) + '</span>');
+    if (d.notes) c.push('<span class="vp-su-chip vp-su-chip--note" title="' + esc(d.notes) + '">⚠ Note</span>');
+    return c.join(' ');
+  }
   function sessionLabel(code) { return SESSION_NAME[code] ? code + ' · ' + SESSION_NAME[code] : (code || ''); }
   /* RM0 is the main room (or the only room); RM1 and up are breakout rooms. */
   var ROOMS = ['RM0', 'RM1', 'RM2', 'RM3', 'RM4', 'RM5', 'RM6', 'RM7', 'RM8', 'RM9'];
@@ -253,6 +277,7 @@
         [rec.applicant, rec.exam, rec.score != null ? rec.score + '/' + rec.out : '', rec.elapsed ? Math.round(rec.elapsed / 60) + ' min' : '',
          rec.sq ? 'SQ ' + sq(rec.sq) : '', rec.slot, rec.room].filter(Boolean).join(' · ')];
       case 'results.verify':  return [r.undo ? 'Undid verification' : 'Verified result', 'result ' + r.id];
+      case 'setup.set':       return ['Applicant setup (SET)', (r.applicant || '') + (r._changed ? ' · ' + r._changed : '')];
       case 'sq.set':          return ['Set SQ', sq(r.sq)];
       case 'session.checkin': return ['Checked in', [r.date, r.slot, r.room, r.func].filter(Boolean).join(' · ')];
       case 'session.addve':   return ['Added VE (/addve)', r.call + ' · ' + r.date + ' ' + r.slot];
@@ -534,6 +559,14 @@
       list.sort(function (a, c) { return a.start < c.start ? -1 : 1; });
       return { ok: true, bookings: list.map(function (b) {
         if (!lead) { delete b.phone; delete b.email; delete b.frn; delete b.pin; }   // Team Lead and up (a VE: exam.ids on Load)
+        if (b.setup) {
+          // A VE sees the newest SET only, without address, phone or email.
+          b.setup = lead ? b.setup.slice() : b.setup.slice(-1).map(function (x) {
+            var c = Object.assign({}, x, { data: Object.assign({}, x.data) });
+            ['street', 'zip', 'phone', 'email'].forEach(function (k) { delete c.data[k]; });
+            return c;
+          });
+        }
         return b;
       }) };
     }
@@ -741,6 +774,20 @@
       return { ok: true, record: record, exams: exams,
         crew: db.crew.filter(function (c) { return keys[c.key]; }).map(function (c) { return Object.assign({ name: veName(c.call) }, c); }),
         notes: db.obs.filter(function (o) { return keys[o.key] || normName(o.applicant) === normName(nm); }) };
+    }
+    if (action === 'setup.set') {
+      demoNeed('Team Lead');
+      if (!d.bookingId) throw new Error('Choose an applicant with Setup first.');
+      var sb = db.bookings.filter(function (b) { return b.id === d.bookingId; })[0];
+      if (!sb) throw new Error('That applicant is not on the schedule.');
+      var sdata = {};
+      Object.keys(d.data || {}).forEach(function (k) { var v = d.data[k]; if (v !== '' && v != null && v !== false) sdata[k] = String(v === true ? '1' : v); });
+      if (sdata.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(sdata.email)) throw new Error('That email address does not look right.');
+      var before = (sb.setup && sb.setup.length ? sb.setup[sb.setup.length - 1].data : {});
+      d._changed = Object.keys(Object.assign({}, before, sdata)).filter(function (k) { return String(before[k] || '') !== String(sdata[k] || ''); }).join(', ') || 'no changes';
+      sb.setup = (sb.setup || []).concat([{ data: sdata, by: me.call, byName: me.name, at: new Date().toISOString() }]);
+      if (sdata.sq) { sb.sq = sdata.sq; sb.sqBy = me.call + ' (' + me.role + ')'; }
+      demoSave(db); return { ok: true };
     }
     if (action === 'sq.set') {
       demoNeed('Team Lead');
@@ -1557,7 +1604,7 @@
   /* The screen follows the VE's function: TIME, READ, or everyone else. */
   function layoutFor() {
     var o = $('vp-layout').value;
-    if (o) return o;
+    if (o) return o === 'main' ? 'main' : o;
     // With several functions, reading wins over timing: the script needs the room.
     var f = funcList(myExamFunc());
     return f.indexOf('READ') >= 0 ? 'read' : f.indexOf('TIME') >= 0 ? 'time' : 'standard';
@@ -1566,7 +1613,7 @@
     var l = layoutFor();
     if (work.getAttribute('data-layout') === l) return;
     work.setAttribute('data-layout', l);
-    arrange(); jumpPending = true; renderSchedule(); renderInfo();
+    arrange(); jumpPending = true; renderSchedule(); renderInfo(); suShow();
   }
   $('vp-layout').addEventListener('change', function () { ws.layout = $('vp-layout').value; saveWs(); applyLayout(); });
 
@@ -1621,12 +1668,20 @@
       ['Age', '<span class="mono">' + esc(ageOut(age)) + '</span>']
     ];
     body.innerHTML = '<p class="vp-info__name">' + esc(name) + (isYouth(age) ? ' <span class="vp-youth">YOUTH · ' + esc(age) + '</span>' : '') + '</p>' +
+      (m.bookedAs ? '<p class="vp-su-old">booked as ' + esc(m.bookedAs) + '</p>' : '') + suAlert(m.setup) +
       '<dl class="vp-facts">' + rows.map(function (r) { return '<dt>' + r[0] + '</dt><dd>' + r[1] + '</dd>'; }).join('') + '</dl>';
   }
   /**
    * Current Applicant: the same facts as the Applicant panel on one full-width
    * strip, for the Reader layout. Name, PIN, Exam and SQ lead; the rest is small.
    */
+  /** The Team Lead's setup, for the room that takes the applicant: chips, then the note in full. */
+  function suAlert(su) {
+    if (!su) return '';
+    var d = su.data || {};
+    return '<div class="vp-su-alert"><p>' + suChips(su) + ' <span class="vp-su-by">SET by ' + esc(su.byName || su.by) + ' ' + esc(su.by) +
+      ' · ' + esc(centralClock(su.at)) + ' CT</span></p>' + (d.notes ? '<p class="vp-su-alert__note">' + esc(d.notes) + '</p>' : '') + '</div>';
+  }
   function renderCur() {
     var main = $('vp-cur-main'), sub = $('vp-cur-sub'); if (!main) return;
     var m = ws.meta || {}, name = el.applicant.value.trim();
@@ -1653,6 +1708,7 @@
     if (m.exams && m.exams.length > 1) bits.push('Booked ' + esc(m.exams.join(', ')));
     bits.push('Age <span class="mono">' + esc(ageOut(age)) + '</span>');
     bits.push(esc(sessionLabel(el.slot.value)) + ' · ' + esc(el.examRoom.value));
+    if (m.setup) bits.push(suChips(m.setup) + (m.setup.data.notes ? ' <span class="vp-su-alert__note">' + esc(m.setup.data.notes) + '</span>' : ''));
     sub.innerHTML = bits.join('<span class="vp-cur__sep" aria-hidden="true">·</span>');
   }
   el.age.addEventListener('input', renderMeta);
@@ -1768,6 +1824,21 @@
         var mineB = bookings.filter(function (b) { return b.id === ws.bookingId; })[0];
         if (mineB && mineB.sq) { setSq(mineB.sq, mineB.sqBy || 'the booking sheet'); saveWs(); renderInfo(); }
       }
+      // A Team Lead's SET reaches the VE who has the applicant loaded.
+      if (ws.bookingId && ws.meta) {
+        var lb = bookings.filter(function (b) { return b.id === ws.bookingId; })[0], ls = suLatest(lb);
+        if (ls && (!ws.meta.setup || ws.meta.setup.at !== ls.at)) { ws.meta.setup = ls; saveWs(); renderInfo(); }
+      }
+      if (suOpen) {
+        var nb = bookings.filter(function (b) { return b.id === suOpen.id; })[0];
+        if (nb) {
+          var newer = (nb.setup || []).length !== (suOpen.setup || []).length;
+          suOpen = nb;
+          if (newer && !suDirty) suFill(nb);   // someone else SET it; keep what this Team Lead is typing
+          suHistory(nb); suWas();
+        }
+      }
+      suShow();
       renderSchedule();
       say(sync, 'Updated ' + new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }), 'ok');
     }).catch(function (err) { say(sync, err.message, 'error'); });
@@ -1819,6 +1890,9 @@
         return;
       }
       var mine = ws.bookingId === b.id, ts = timeState(b);
+      var su = suLatest(b), suNm = su ? suName(su.data) : '';
+      var shownName = suNm || b.name, suAge = su && su.data.age ? +su.data.age : b.age;
+      var canSetup = setupOn(), inSetup = canSetup && suOpen && suOpen.id === b.id;
       var isMine = b.status === 'In progress' && mine && ws.recId && b.ve === (me && me.call);
       var live = b.status === 'In progress' && (b.run || isMine)
         ? ' <span class="vp-live" data-mine="' + (isMine ? 1 : 0) + '" data-acc="' + (b.run ? Math.round(b.run.acc || 0) : 0) + '" data-since="' + (b.run && b.run.since ? b.run.since : '') + '">' +
@@ -1829,24 +1903,28 @@
         : b.status === 'Pending' ? pill('Waiting for sign-up', 'pending')
         : (ts === 'due' ? pill('Not started in portal', 'fail')
         : '<span class="dash-tag">' + (b.date < centralDate() ? 'No result' : 'Waiting') + '</span>');
-      var btns = b.status === 'Done' || b.status === 'Pending' ? '' : (b.exams.length > 1
+      // Load stays on every booked row, finished or not (owner, 2026-12-09); only a REPLACEMENT placeholder has nothing to load.
+      var btns = b.status === 'Pending' ? '' : (b.exams.length > 1
         ? b.exams.map(function (x) { return '<button type="button" class="btn" data-load="' + esc(b.id) + '" data-exam="' + esc(x) + '">' + esc(x) + '</button>'; }).join(' ')
         : '<button type="button" class="btn" data-load="' + esc(b.id) + '">' + (mine ? 'Loaded' : 'Load') + '</button>');
-      var where = [b.city, b.state].filter(Boolean).join(', ');
-      html += '<tr class="' + (mine ? 'is-current' : '') + (b.status === 'Done' ? ' is-done' : '') + (k === cur ? ' in-current' : '') + '">' +
+      if (canSetup && b.status !== 'Pending') btns += ' <button type="button" class="btn vp-su-btn' + (inSetup ? ' is-on' : '') + '" data-setup="' + esc(b.id) + '" title="Pre-Load: set ' + esc(shownName) + ' up in the Setup pane">Setup</button>';
+      var where = [su && su.data.city || b.city, su && su.data.state || b.state].filter(Boolean).join(', ');
+      html += '<tr class="' + (mine ? 'is-current' : '') + (b.status === 'Done' ? ' is-done' : '') + (k === cur ? ' in-current' : '') + (inSetup ? ' is-setup' : '') + '">' +
         '<td data-label="Time"><span class="vp-time' + (ts ? ' vp-time--' + ts : '') + '">' + esc(centralClock(b.start)) + '</span></td>' +
-        '<td data-label="Applicant"><span class="vp-name">' + esc(b.name) + '</span> ' + (isYouth(b.age) ? '<span class="vp-youth">YOUTH</span>' : '') +
+        '<td data-label="Applicant"><span class="vp-name">' + esc(shownName) + '</span> ' + (isYouth(suAge) ? '<span class="vp-youth">YOUTH</span>' : '') +
           (b.replacement ? ' <span class="vp-repltag">REPLACEMENT</span>' : '') +
           (b.status === 'In progress' ? ' <span class="vp-mini-status">' + esc(b.ve === (me && me.call) ? 'you' : b.ve) + '</span>' : '') +
           // Booked on Calendly under another name than ExamTools has (owner, 2026-12-09).
           (b.bookedAs ? '<span class="vp-sub vp-booked">Booked as ' + esc(b.bookedAs) + '</span>' : '') +
-          '<span class="vp-sub">' + [b.callsign ? '<span class="mono">' + esc(b.callsign) + '</span>' : 'No call sign', esc(where)].filter(Boolean).join(' · ') + '</span></td>' +
+          (suNm && normName(suNm) !== normName(b.name) ? '<span class="vp-sub vp-su-old">booked as ' + esc(b.name) + '</span>' : '') +
+          '<span class="vp-sub">' + [(su && su.data.callsign || b.callsign) ? '<span class="mono">' + esc((su && su.data.callsign || b.callsign).toUpperCase()) + '</span>' : 'No call sign', esc(where)].filter(Boolean).join(' · ') + '</span>' +
+          (su ? '<span class="vp-sub vp-su-line">' + suChips(su) + ' <span class="vp-su-by">SET ' + esc(su.by) + ' ' + esc(centralClock(su.at)) + '</span></span>' : '') + '</td>' +
         '<td data-label="Exam">' + (b.exams.length ? examBadges(b.exams) : '<span class="dash-tag">—</span>') + '</td>' +
         '<td data-label="FRN · PIN" class="mono vp-col-x">' + (b.frn === undefined && b.pin === undefined && !b.replacement
           ? '<span class="dash-tag">Shown on Load</span>'
           : esc(b.frn || '—') + '<span class="vp-sub">PIN ' + esc(b.pin || '—') + '</span>') + '</td>' +
         '<td data-label="SQ · Age" class="vp-col-x">' + (b.sq ? esc(sqText(b.sq)) : '<span class="vp-sqtag is-needed">SQ Needed</span>') +
-          '<span class="vp-sub mono">Age ' + esc(ageOut(b.age)) + '</span></td>' +
+          '<span class="vp-sub mono">Age ' + esc(ageOut(suAge)) + '</span></td>' +
         '<td data-label="Status" class="vp-col-s">' + st + '</td>' +
         '<td class="actions">' + btns + (btns ? ' ' : '') + notesBtn(b) + '</td></tr>';
     });
@@ -1888,13 +1966,17 @@
     // Loading the same applicant and exam again keeps the record already started, not a second one.
     var same = ws.recId && !ws.reported && ws.bookingId === b.id && exam() === (examCode || b.exams[0]) ? { id: ws.recId, started: ws.started, sw: ws.sw } : null;
     newApplicant();
+    // What a Team Lead SET in Setup is what the next room works from.
+    var su = suLatest(b), sd = su ? su.data : {}, nm = suName(sd) || b.name;
     ws.bookingId = b.id; ws.scheduled = b.start;
-    ws.applicant = b.name; el.applicant.value = b.name;
+    ws.applicant = nm; el.applicant.value = nm;
     ws.date = b.date; el.date.value = b.date;
     ws.slot = b.session; el.slot.value = b.session;
-    ws.meta = { callsign: b.callsign, city: b.city, state: b.state, exams: b.exams, start: b.start, age: b.age, frn: b.frn, pin: b.pin };
+    ws.meta = { callsign: (sd.callsign || b.callsign || '').toUpperCase(), city: sd.city || b.city, state: sd.state || b.state, exams: b.exams, start: b.start,
+      age: sd.age ? +sd.age : b.age, frn: b.frn, pin: b.pin, bookedAs: nm !== b.name ? b.name : '',
+      setup: su ? { data: sd, by: su.by, byName: su.byName, at: su.at } : null };
     setSq(b.sq || '', b.sq ? (b.sqBy || 'the booking sheet') : '');
-    ws.age = b.age > 0 && b.age < 19 ? b.age : null; el.age.value = ws.age == null ? '' : ws.age;
+    ws.age = ws.meta.age > 0 && ws.meta.age < 19 ? ws.meta.age : null; el.age.value = ws.age == null ? '' : ws.age;
     var x = examCode || b.exams[0];
     qsa('input[name="dash-exam"]').forEach(function (r) { r.checked = r.value === x; });
     el.examRoom.value = el.myRoom.value; ws.examRoom = el.myRoom.value;
@@ -1923,10 +2005,178 @@
     var checks = [];
     if (ws.recId && !ws.reported && examStarted()) checks.push('<p>' + esc(el.applicant.value || 'The current applicant') + ' has not been reported yet.</p>');
     if (b.status === 'In progress' && b.ve !== me.call) checks.push('<p>' + esc(b.ve) + ' already has ' + esc(b.name) + ' in progress.</p>');
+    if (b.status === 'Done') checks.push('<p>' + esc(b.name) + ' is already done' + (b.ve ? ' (' + esc(b.ve) + ')' : '') + '. Loading starts another exam record; the finished one stays as it is.</p>');
     if (b.date !== centralDate()) checks.push('<p>' + esc(b.name) + ' is booked for ' + esc(dayLabel(b.date, true)) + ', not today.</p>');
     if (!checks.length) { loadBooking(b, examCode); return; }
     ask('Load ' + b.name + '?', checks.join(''), 'Load Applicant').then(function (ok) { if (ok) loadBooking(b, examCode); });
   });
+
+  /* ======================================== Main Room Setup (Pre-Load) */
+  // Team Lead and up, in the Main Room layout: Setup on a row brings the applicant
+  // into this pane. Edits never erase: what was there before shows small under
+  // the new value. SET saves it all, stamped with who and when.
+  var suOpen = null;   // the booking in the Setup pane
+  var suDirty = false; // typed in since the last fill or SET
+  var SU_TEXT = ['first', 'middle', 'last', 'suffix', 'callsign', 'phone', 'email', 'street', 'city', 'state', 'zip', 'age'];
+  // The Setup pane exists only on the page from 2026-12-09 on. The site is synced before
+  // VE_Scripts, so for a while this script runs on the older page: without the pane,
+  // Setup stays off and nothing below touches it.
+  var HAS_SETUP = !!$('vp-setup');
+  function setupOn() { return !!(HAS_SETUP && me && rank(me.role) >= 1 && work && work.getAttribute('data-layout') === 'main'); }
+  function suShow() {
+    if (!HAS_SETUP) return;
+    var on = setupOn();
+    $('vp-setup').hidden = !on;
+    work.classList.toggle('has-setup', on);
+    if (on && !suOpen && ws.suId) {
+      var b = bookings.filter(function (x) { return x.id === ws.suId; })[0];
+      if (b) suPick(b, true);
+    }
+  }
+  if (HAS_SETUP) fillSelect($('vp-su-sq'), SQ.concat([['OTHER', 'Other']]), 'SQ…');
+  /** What the booking sheet says, as the first value of each field. */
+  function suBase(b) {
+    return Object.assign(splitName(b.name), { callsign: (b.callsign || '').toUpperCase(), city: b.city || '', state: b.state || '',
+      phone: b.phone || '', email: b.email || '', sq: b.sq || '', age: b.age > 0 ? String(b.age) : '' });
+  }
+  /** Each value a field has had, oldest first: the booking, then every SET that changed it. */
+  function suTrail(b, key) {
+    var base = suBase(b), out = [];
+    var val = function (d) { return key === 'name' ? suName(d) : String(d[key] || ''); };
+    var first = val(base);
+    if (first) out.push({ v: first, by: 'booking' });
+    (b.setup || []).forEach(function (x) {
+      var v = val(x.data);
+      if (v && (!out.length || out[out.length - 1].v !== v)) out.push({ v: v, by: x.by, at: x.at });
+    });
+    return out;
+  }
+  function suWasHtml(trail, now) {
+    var earlier = trail.filter(function (t) { return t.v !== now; });
+    // Newest first, each once.
+    var seen = {};
+    return earlier.reverse().filter(function (t) { if (seen[t.v]) return false; seen[t.v] = 1; return true; }).map(function (t) {
+      return '<span class="vp-su-old">was ' + esc(key2(t.v)) + ' <span class="vp-su-by">' + (t.by === 'booking' ? 'booked' : esc(t.by) + ' ' + esc(centralClock(t.at))) + '</span></span>';
+    }).join('');
+    function key2(v) { return v; }
+  }
+  function suVal(k) { return ($('vp-su-' + k).value || '').trim(); }
+  function suData() {
+    var d = {};
+    SU_TEXT.forEach(function (k) { var v = suVal(k); if (v) d[k] = k === 'callsign' ? v.toUpperCase() : v; });
+    var sq = $('vp-su-sq').value;
+    if (sq === 'OTHER') { var o = $('vp-su-sqother').value.trim(); if (o) d.sq = 'OTHER:' + o; }
+    else if (sq) d.sq = sq;
+    d.origin = (qs('input[name="vp-su-origin"]:checked') || {}).value || 'D';
+    d.code = (qs('input[name="vp-su-code"]:checked') || {}).value || 'F';
+    d.vec = $('vp-su-vec').value;
+    if (d.vec === 'Other' && $('vp-su-vecother').value.trim()) d.vecOther = $('vp-su-vecother').value.trim();
+    if ($('vp-su-handiham').checked) { d.handiham = '1'; if ($('vp-su-handi').value) d.handi = $('vp-su-handi').value; }
+    d.astatus = $('vp-su-astatus').value;
+    if ($('vp-su-aroom').value) d.aroom = $('vp-su-aroom').value;
+    if ($('vp-su-aphase').value) d.aphase = $('vp-su-aphase').value;
+    if ($('vp-su-notes').value.trim()) d.notes = $('vp-su-notes').value.trim();
+    return d;
+  }
+  function suHeader() {
+    var b = suOpen; if (!b) return;
+    var now = suName(suData()) || b.name;
+    $('vp-su-name').textContent = now;
+    $('vp-su-was-name').innerHTML = suWasHtml(suTrail(b, 'name'), now);
+    $('vp-su-meta').innerHTML = [esc(centralClock(b.start)) + ' CT', esc(sessionLabel(b.session)), examBadges(b.exams),
+      b.frn || b.pin ? '<span class="mono">FRN ' + esc(b.frn || '—') + ' · PIN ' + esc(b.pin || '—') + '</span>' : ''].filter(Boolean).join(' · ');
+  }
+  function suWas() {
+    var b = suOpen; if (!b) return;
+    qsa('#vp-setup [data-was]').forEach(function (n) {
+      var k = n.getAttribute('data-was');
+      var now = k === 'sq' ? (suData().sq || '') : suVal(k);
+      var trail = suTrail(b, k).map(function (t) { return k === 'sq' ? Object.assign({}, t, { v: t.v }) : t; });
+      n.innerHTML = suWasHtml(trail, now).replace(/was OTHER:/g, 'was ');
+    });
+    suHeader();
+  }
+  function suFill(b) {
+    var su = suLatest(b), d = Object.assign({}, suBase(b), { origin: 'D', code: 'F', vec: 'ARRL', astatus: 'Scheduled' }, su ? su.data : {});
+    SU_TEXT.forEach(function (k) { $('vp-su-' + k).value = d[k] || ''; });
+    var sq = d.sq || '';
+    $('vp-su-sq').value = sq.indexOf('OTHER:') === 0 ? 'OTHER' : sq;
+    $('vp-su-sqother').value = sq.indexOf('OTHER:') === 0 ? sq.slice(6) : '';
+    $('vp-su-sqother').hidden = $('vp-su-sq').value !== 'OTHER';
+    qsa('input[name="vp-su-origin"]').forEach(function (r) { r.checked = r.value === d.origin; });
+    qsa('input[name="vp-su-code"]').forEach(function (r) { r.checked = r.value === d.code; });
+    $('vp-su-vec').value = d.vec; $('vp-su-vecother').value = d.vecOther || ''; $('vp-su-vecother').hidden = d.vec !== 'Other';
+    $('vp-su-handiham').checked = !!d.handiham; $('vp-su-handi').value = d.handi || ''; $('vp-su-handi').disabled = !d.handiham;
+    $('vp-su-astatus').value = d.astatus || 'Scheduled';
+    $('vp-su-aroom').value = d.aroom || ''; $('vp-su-aphase').value = d.aphase || '';
+    $('vp-su-notes').value = d.notes || '';
+    suDirty = false;
+    suHistory(b);
+  }
+  function suHistory(b) {
+    var list = (b.setup || []).slice().reverse();
+    $('vp-su-hist').hidden = !list.length;
+    $('vp-su-hist-list').innerHTML = list.map(function (x) {
+      return '<li><strong>' + esc(x.byName || x.by) + ' ' + esc(x.by) + '</strong> ' + esc(dayLabel(x.at.slice(0, 10))) + ' ' + esc(centralClock(x.at)) + ' CT' +
+        '<span class="vp-sub">' + esc(suName(x.data)) + ' · ' + suChips(x) + '</span></li>';
+    }).join('');
+    var last = list[0];
+    say($('vp-su-status'), last ? 'Last SET by ' + (last.byName || last.by) + ' ' + last.by + ', ' + centralClock(last.at) + ' CT' : 'Not SET yet', last ? 'ok' : '');
+  }
+  function suPick(b, quiet) {
+    suOpen = b; ws.suId = b.id; saveWs();
+    $('vp-su-empty').hidden = true; $('vp-su-form').hidden = false;
+    suFill(b); suWas(); renderSchedule();
+    if (!quiet) {
+      $('vp-setup').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      logEvent('setup', 'Opened Setup', b.name + ' · ' + sessionLabel(b.session) + ' ' + centralClock(b.start));
+    }
+  }
+  function suClose() {
+    suOpen = null; ws.suId = null; saveWs();
+    $('vp-su-empty').hidden = false; $('vp-su-form').hidden = true; renderSchedule();
+  }
+  if (HAS_SETUP) {
+  $('vp-su-clear').addEventListener('click', suClose);
+  $('vp-su-form').addEventListener('input', function (e) {
+    suDirty = true;
+    if (e.target.id === 'vp-su-handiham') return;
+    suWas();
+  });
+  $('vp-su-sq').addEventListener('change', function () { $('vp-su-sqother').hidden = $('vp-su-sq').value !== 'OTHER'; if (!$('vp-su-sqother').hidden) $('vp-su-sqother').focus(); });
+  $('vp-su-vec').addEventListener('change', function () { $('vp-su-vecother').hidden = $('vp-su-vec').value !== 'Other'; });
+  $('vp-su-handiham').addEventListener('change', function () {
+    $('vp-su-handi').disabled = !$('vp-su-handiham').checked;
+    if ($('vp-su-handiham').checked) $('vp-su-handi').focus(); else $('vp-su-handi').value = '';
+  });
+  $('vp-su-form').addEventListener('change', function () { suDirty = true; });
+  $('vp-su-form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var b = suOpen; if (!b) return;
+    var d = suData(), st = $('vp-su-status');
+    if ($('vp-su-sq').value === 'OTHER' && !d.sq) { $('vp-su-sqother').focus(); say(st, 'Enter where they heard of PARC, or choose another SQ.', 'error'); return; }
+    if (d.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(d.email)) { $('vp-su-email').focus(); say(st, 'That email address does not look right.', 'error'); return; }
+    if (d.age && !/^\d{1,3}$/.test(d.age)) { $('vp-su-age').focus(); say(st, 'Age must be a number.', 'error'); return; }
+    if (!d.first && !d.last) { $('vp-su-first').focus(); say(st, 'The name cannot be empty.', 'error'); return; }
+    var btn = $('vp-su-set'); btn.disabled = true; say(st, 'Setting…');
+    call('setup.set', { bookingId: b.id, date: b.date, slot: b.session, applicant: suName(d), data: d }).then(function () {
+      btn.disabled = false;
+      return loadSchedule();
+    }).then(function () {
+      var nb = bookings.filter(function (x) { return x.id === b.id; })[0];
+      if (nb) { suOpen = nb; suFill(nb); suWas(); }
+      // The VE who has this applicant loaded picks the changes up on their next Load.
+      if (ws.bookingId === b.id && nb) { var su = suLatest(nb); ws.meta.setup = su; saveWs(); renderInfo(); }
+    }).catch(function (err) { btn.disabled = false; say(st, err.message, 'error'); });
+  });
+  $('vp-sched-list').addEventListener('click', function (e) {
+    var btn = e.target.closest('[data-setup]'); if (!btn) return;
+    var b = bookings.filter(function (x) { return x.id === btn.getAttribute('data-setup'); })[0]; if (!b) return;
+    if (suOpen && suOpen.id === b.id) { $('vp-setup').scrollIntoView({ block: 'nearest', behavior: 'smooth' }); return; }
+    suPick(b);
+  });
+  }
+
   $('vp-sched-hide').addEventListener('change', renderSchedule);
   $('vp-sched-refresh').addEventListener('click', loadSchedule);
   el.date.addEventListener('change', function () { jumpPending = true; loadSchedule(); });
@@ -2002,7 +2252,9 @@
     standard: { size: { s1: 'narrow', s2: 'wide', s3: 'narrow', s4: 'wide' },   order: { info: 's1', list: 's2', timer: 's3', reader: 's4' } },
     time:     { size: { s1: 'narrow', s2: 'tall', s3: 'narrow', s4: 'narrow' }, order: { timer: 's1', reader: 's2', list: 's3', info: 's4' } },
     // READ: Current Applicant strip, then the script left to right, then the rest in a row below.
-    read:     { size: { s1: 'full', s2: 'narrow', s3: 'narrow', s4: 'narrow' }, order: { reader: 's1', info: 's2', list: 's3', timer: 's4' } }
+    read:     { size: { s1: 'full', s2: 'narrow', s3: 'narrow', s4: 'narrow' }, order: { reader: 's1', info: 's2', list: 's3', timer: 's4' } },
+    // MAIN ROOM: the standard panels, with Setup (Team Lead and up) down the side.
+    main:     { size: { s1: 'narrow', s2: 'wide', s3: 'narrow', s4: 'wide' },   order: { info: 's1', list: 's2', timer: 's3', reader: 's4' } }
   };
   var SLOTS = ['s1', 's2', 's3', 's4'];
   var popped = {};
