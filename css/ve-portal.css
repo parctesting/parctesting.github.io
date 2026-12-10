@@ -267,7 +267,10 @@
 .vp-work[data-layout="main"].has-setup { grid-template-columns: minmax(18rem, 1fr) minmax(0, 1.25fr) minmax(24rem, 28rem);
   grid-template-areas: "s2 s2 su" "s1 s3 su" "s4 s4 su" "et et su"; }
 .vp-work.is-reader-focus { grid-template-columns: minmax(0, 1fr) !important; grid-template-areas: "cur" "s1" "s2" "s3" "s4" "su" "et" !important; }
-.vp-su { grid-area: su; min-width: 0; align-self: start; border-top: 3px solid var(--au-orange); }
+.vp-side { grid-area: su; min-width: 0; align-self: start; display: grid; gap: var(--sp-3); }
+.vp-side[hidden] { display: none; }
+.vp-su { min-width: 0; border-top: 3px solid var(--au-orange); }
+.vp-work > .vp-su { grid-area: su; align-self: start; }   /* the page before 2026-12-10, without vp-side */
 .vp-cur { grid-area: cur; }
 .vp-et { grid-area: et; min-width: 0; }
 .vp-work:not([data-layout="read"]) > .vp-cur { display: none; }
@@ -646,3 +649,62 @@ tr.is-setup > td:first-child { box-shadow: inset 4px 0 0 var(--au-orange), inset
 .vp-su-alert p { margin: 0; }
 .vp-su-alert__note { margin-top: var(--sp-1) !important; font-weight: 700; white-space: pre-wrap; }
 @media (max-width: 30rem) { .vp-su__grid--name { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
+
+/* ======================= Applicant Tracker ================================= */
+.vp-tk { border-top: 3px solid var(--au-blue-ink); padding-bottom: var(--sp-2); }
+.vp-tk .dash-card__head > .dash-tag { margin-right: auto; }
+.vp-tk__hint { margin: 0 0 var(--sp-2); padding: var(--sp-1) var(--sp-2); background: #FFE58A; color: #000; font-size: var(--step--1); font-weight: 700; border-radius: var(--radius-sm); }
+.vp-tk .vp-empty { margin: 0; }
+.vp-tk__list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.vp-tk__row { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; grid-template-areas: "time room name timer" "facts facts facts facts";
+  align-items: center; gap: 2px var(--sp-2); padding: 4px var(--sp-2); border: 1px solid var(--line); border-radius: var(--radius-sm);
+  background: var(--surface); color: var(--ink); cursor: pointer; }
+.vp-tk__row:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.vp-tk__time { grid-area: time; font-size: var(--step--1); }
+.vp-tk__room { grid-area: room; font-size: 12pt; font-weight: 800; padding: 0 .45em; border-radius: var(--radius-sm); background: #FFE58A; color: #000; }
+.vp-tk__name { grid-area: name; font-size: 12pt; font-weight: 800; overflow-wrap: anywhere; }
+.vp-tk__timer { grid-area: timer; font-weight: 700; }
+.vp-tk__facts { grid-area: facts; display: flex; flex-wrap: wrap; align-items: center; gap: 2px var(--sp-2); font-size: var(--step--1); }
+/* Highlights: WR light blue, Observation green, Setup white, Tech Support lavender. */
+.vp-tk__row.tk-setup { background: #fff; color: #111; border-color: #B9B9B9; }
+.vp-tk__row.tk-ts { background: #E4D7F5; color: #2B0F4C; border-color: #9C7CCB; }
+.vp-tk__row.tk-other { background: var(--surface); border-color: var(--line-2); border-style: dashed; }
+/* Waiting room */
+.vp-tk__row.tk-wr { background: #CFE8FF; color: #0C2340; border-color: #7DB7EA; }
+.vp-tk__row.tk-wr-soon { animation: tk-soon 2s ease-in-out infinite; }
+.vp-tk__row.tk-wr-due { animation: tk-due 1s steps(1, end) infinite; }
+.vp-tk__row.tk-wr-late { animation: tk-late .8s steps(1, end) infinite; }
+@keyframes tk-soon { 0%, 100% { background: #CFE8FF; } 50% { background: #fff; } }
+@keyframes tk-due { 0% { background: #1F6FC2; color: #fff; } 50% { background: #fff; color: #1F6FC2; } }
+@keyframes tk-late { 0% { background: #7DB7EA; color: #0C2340; } 50% { background: #FFE14D; color: #000; } }
+/* Observation */
+.vp-tk__row.tk-obs { background: #C9F0CF; color: #0B3D14; border-color: #3FA352; }
+.vp-tk__row.tk-obs .vp-tk__room { animation: tk-room .9s steps(1, end) infinite; }
+.vp-tk__row.tk-obs-flash { animation: tk-obs .5s steps(1, end) infinite; }
+.vp-tk__row.tk-obs-rapid { animation: tk-obs .25s steps(1, end) infinite; }
+.vp-tk__row.tk-obs-crit { animation: tk-crit .8s steps(1, end) infinite; }
+@keyframes tk-room { 0% { background: var(--parc-red); color: #fff; } 50% { background: #FFE58A; color: #000; } }
+@keyframes tk-obs { 0% { background: #1E7B31; color: #fff; } 50% { background: #C9F0CF; color: #0B3D14; } }
+@keyframes tk-crit { 0% { background: #D7141A; color: #fff; } 25% { background: #FFE14D; color: #000; } 50% { background: #FF8A00; color: #000; } 75% { background: #FFE14D; color: #000; } }
+.vp-tk__row { grid-template-areas: "time room name timer" "facts facts facts facts" "ack ack ack ack"; }
+.dash .vp-tk__ack { grid-area: ack; justify-self: stretch; min-height: 2.4rem; margin-top: 2px; font-size: 12pt; font-weight: 800;
+  background: #fff; color: #000; border: 2px solid #000; animation: none; }
+.dash .vp-tk__ack[hidden] { display: none; }
+.dash .vp-tk__ack.is-due { box-shadow: 0 0 0 3px #FFE14D; }
+.dash .vp-tk__ack:disabled { opacity: 1; background: #eee; color: #444; border-style: dashed; }
+/* A divider line where each group starts. */
+.vp-tk__grp { display: flex; align-items: center; gap: var(--sp-2); margin-top: var(--sp-2); font-size: var(--step--1); font-weight: 800;
+  text-transform: uppercase; letter-spacing: .06em; color: var(--ink-2); }
+.vp-tk__grp:first-child { margin-top: 0; }
+.vp-tk__grp::after { content: ""; flex: 1; border-top: 2px solid var(--ink); }
+/* On every tab: Observation past 10 minutes */
+.vp-tk-alert { position: sticky; top: 0; z-index: 50; margin: 0 0 var(--sp-2); padding: var(--sp-2) var(--sp-3); border-radius: var(--radius-sm);
+  animation: tk-crit .8s steps(1, end) infinite; font-weight: 700; }
+.vp-tk-alert[hidden] { display: none; }
+.vp-tk-alert p { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.vp-tk-alert p + p { margin-top: var(--sp-1); }
+.vp-tk-alert .btn { background: #fff; color: #000; border-color: #000; font-weight: 800; }
+.vp-tk__hint--page { position: sticky; top: 0; z-index: 49; }
+/* Every 5 minutes held in Observation: the whole tracker flashes yellow for 2 seconds. */
+.vp-tk.tk-pane-flash { animation: tk-pane .4s steps(1, end) infinite; }
+@keyframes tk-pane { 0% { background: #FFE14D; } 50% { background: var(--surface); } }

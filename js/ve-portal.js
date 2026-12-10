@@ -1174,6 +1174,7 @@
     });
     swRender();
     tickLive();
+    tkTick();
     if (boardHasRunning && !$('panel-board').hidden) renderBoard();
   }
 
@@ -1840,6 +1841,7 @@
       }
       suShow();
       renderSchedule();
+      tkRender();
       say(sync, 'Updated ' + new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }), 'ok');
     }).catch(function (err) { say(sync, err.message, 'error'); });
   }
@@ -2026,8 +2028,9 @@
   function suShow() {
     if (!HAS_SETUP) return;
     var on = setupOn();
-    $('vp-setup').hidden = !on;
+    ($('vp-side') || $('vp-setup')).hidden = !on;   // vp-side holds the Tracker and Setup on the newer page
     work.classList.toggle('has-setup', on);
+    if (on) tkRender();
     if (on && !suOpen && ws.suId) {
       var b = bookings.filter(function (x) { return x.id === ws.suId; })[0];
       if (b) suPick(b, true);
@@ -2136,6 +2139,245 @@
     suOpen = null; ws.suId = null; saveWs();
     $('vp-su-empty').hidden = false; $('vp-su-form').hidden = true; renderSchedule();
   }
+
+  /* ================================================ Applicant Tracker */
+  // Every applicant SET with a Room or There for on the day shown. Groups, in order:
+  // Observation (longest timer first), Waiting Room (earliest exam first), Tech Support
+  // and Setup (longest timer first), then anything else (Testing).
+  //   WR (light blue): 5 min before the exam it flashes slowly; at the exam time a 2 s
+  //     alarm and it alternates highlight and lettering; 10 min late a 3 s alarm and
+  //     it alternates blue and yellow.
+  //   Observation (green): room flashes; at 1 min the line flashes 4 s, at 2 min 5 s;
+  //     from 3 min it keeps flashing (no sound before 5 min); at 5 min a 5 s alarm and rapid
+  //     flashing; at 10 min a loud alarm that repeats until acknowledged (each
+  //     Acknowledge pauses it 1 minute) and it flashes red, yellow, orange, yellow.
+  // Only in the Main Room layout: Team Leads and above hear the alarms; the 10-minute
+  // Observation alarm and its banner reach everyone in that layout. An Overlord's alarms
+  // last 1 second, and their Silence All leaves only the flashing.
+  var TK_CLOSED = ['Cancelled', 'Rescheduled', 'Duplicate', 'Dismissed', 'Terminated'];
+  var TK_GROUP = { obs: 0, wr: 1, ts: 2, setup: 3, other: 4 };
+  var tkRows = [];
+  ws.tkFired = ws.tkFired || {};
+  ws.tkAck = ws.tkAck || {};
+  ws.tkPend = ws.tkPend || {};   // booking id -> the alarm waiting for Acknowledge
+  var tkPlaying = {};            // booking id -> the sound playing now, so Acknowledge can cut it short
+  [ws.tkFired, ws.tkAck].forEach(function (o) { Object.keys(o).forEach(function (k) { if (Date.now() - o[k] > 172800000) delete o[k]; }); });
+  // Alarms before the 10-minute Observation mark are for Team Leads and up; that one is for everyone.
+  // All of it only in the Main Room layout (owner, 2026-12-10).
+  // The Tracker exists only on the page from 2026-12-10 on (VE_Scripts is deployed after the site).
+  var HAS_TRACK = !!$('vp-track');
+  function tkMain() { return !!(HAS_TRACK && work && work.getAttribute('data-layout') === 'main'); }
+  function tkLead() { return !!(me && rank(me.role) >= 1 && tkMain()); }
+  function tkOn() { return !!(me && tkMain()); }
+  function tkOverlord() { return !!(me && me.role === 'Overlord'); }
+  /** When the applicant went into their current Room and There for: the first SET of that run. */
+  function tkSince(b) {
+    var l = b.setup || [], cur = suLatest(b), at = cur.at;
+    for (var i = l.length - 2; i >= 0; i--) {
+      if ((l[i].data.aroom || '') === (cur.data.aroom || '') && (l[i].data.aphase || '') === (cur.data.aphase || '')) at = l[i].at; else break;
+    }
+    return new Date(at).getTime();
+  }
+  function tkGroup(d) {
+    return d.aphase === 'Observation' ? 'obs' : d.aroom === 'WR' ? 'wr' : d.aphase === 'Tech Support' ? 'ts' : d.aphase === 'Setup' ? 'setup' : 'other';
+  }
+  function tkBuild() {
+    var day = el.date.value;
+    tkRows = bookings.filter(function (b) {
+      var su = suLatest(b);
+      if (!su || b.date !== day || b.status === 'Done' || b.status === 'Pending') return false;
+      return (su.data.aroom || su.data.aphase) && TK_CLOSED.indexOf(su.data.astatus) < 0;
+    }).map(function (b) {
+      var su = suLatest(b);
+      return { b: b, d: su.data, g: tkGroup(su.data), since: tkSince(b), key: b.id + '|' + su.at };
+    }).sort(function (x, y) {
+      if (x.g !== y.g) return TK_GROUP[x.g] - TK_GROUP[y.g];
+      if (x.g === 'wr') return x.b.start < y.b.start ? -1 : x.b.start > y.b.start ? 1 : 0;
+      return x.since - y.since;                    // longest timer first
+    });
+  }
+  function tkRender() {
+    if (!tkOn()) { tkRows = []; tkBanner([]); return; }
+    tkSoundLabel();
+    tkBuild();
+    if (!$('vp-side').hidden) {
+      $('vp-tk-empty').hidden = !!tkRows.length;
+      $('vp-tk-count').textContent = tkRows.length ? tkRows.length + ' tracked' : '';
+      var TK_LABEL = { obs: 'Observation', wr: 'Waiting Room', ts: 'Tech Support', setup: 'Setup', other: 'Other' };
+      $('vp-tk-list').innerHTML = tkRows.map(function (r, i) {
+        var b = r.b, d = r.d, sq = d.sq || b.sq, code = d.code || 'F';
+        // A divider line, with the group's name, where each group starts.
+        var head = !i || tkRows[i - 1].g !== r.g ? '<li class="vp-tk__grp vp-tk__grp--' + r.g + '" role="presentation"><span>' + TK_LABEL[r.g] + '</span></li>' : '';
+        return head + '<li class="vp-tk__row" data-tk="' + esc(b.id) + '" tabindex="0" title="Open ' + esc(suName(d) || b.name) + ' in Setup">' +
+          '<span class="vp-tk__time mono">' + esc(centralClock(b.start)) + '</span>' +
+          '<span class="vp-tk__room">' + esc(d.aroom || '—') + '</span>' +
+          '<span class="vp-tk__name">' + esc(suName(d) || b.name) + '</span>' +
+          '<span class="vp-tk__timer mono" data-tk-timer>00:00</span>' +
+          '<span class="vp-tk__facts">' + (b.exams.length ? examBadges(b.exams) : '') +
+            '<span>' + esc(d.aphase || '—') + '</span>' +
+            '<span>SQ ' + (sq ? esc(sqText(sq)) : '<span class="vp-sqtag is-needed">Needed</span>') + '</span>' +
+            '<span>Age ' + esc(ageOut(d.age ? +d.age : b.age)) + '</span>' +
+            '<span>' + (d.origin === 'F' ? 'Foreign' : 'Domestic') + '</span>' +
+            '<span title="Setup Status">' + esc(code) + ' · ' + esc(SETUP_CODE[code]) + '</span>' +
+          '</span>' +
+          '<button type="button" class="btn vp-tk__ack" data-tk-ack hidden>Acknowledge</button></li>';
+      }).join('');
+    }
+    tkTick();
+  }
+  function tkState(r, now) {
+    var t = (now - r.since) / 1000, g = 'vp-tk__row tk-' + r.g;
+    if (r.g === 'obs') {
+      if (t >= 600) return { cls: g + ' tk-obs-crit', fire: 'obs10', crit: true };
+      if (t >= 300) return { cls: g + ' tk-obs-rapid', fire: 'obs5', due: r.since + 300000 };
+      // No sound in the first 5 minutes of Observation (owner, 2026-12-10): from 3 min it just keeps flashing.
+      if (t >= 180) return { cls: g + ' tk-obs-flash' };
+      if ((t >= 60 && t < 64) || (t >= 120 && t < 125)) return { cls: g + ' tk-obs-flash' };
+      return { cls: g };
+    }
+    if (r.g === 'wr') {
+      var start = new Date(r.b.start).getTime(), toExam = (start - now) / 1000;
+      if (toExam <= -600) return { cls: g + ' tk-wr-late', fire: 'wr10', due: start + 600000 };
+      if (toExam <= 0) return { cls: g + ' tk-wr-due', fire: 'wr0', due: start };
+      if (toExam <= 300) return { cls: g + ' tk-wr-soon' };
+    }
+    return { cls: g };
+  }
+  function tkAcked(r, now) { return ws.tkAck[r.key] && now - ws.tkAck[r.key] < 60000; }
+  var tkNextLoud = 0;
+  function tkTick() {
+    if (!tkOn() || !tkRows || !tkRows.length) { tkBanner([]); tkHush(); if (HAS_TRACK) $('vp-track').classList.remove('tk-pane-flash'); return; }
+    var now = nowMs(), shown = !$('vp-side').hidden, crits = [], paneFlash = false;
+    tkRows.forEach(function (r) {
+      var st = tkState(r, now);
+      if (st.crit && !tkAcked(r, now)) crits.push(r);
+      if (shown) {
+        var row = $('vp-tk-list').querySelector('[data-tk="' + CSS.escape(r.b.id) + '"]');
+        if (row) {
+          row.querySelector('[data-tk-timer]').textContent = fmtDur(Math.max(0, (now - r.since) / 1000));
+          if (row.className !== st.cls) row.className = st.cls;
+          // Acknowledge shows on a line from its alarm until someone at this computer acknowledges it.
+          var ack = row.querySelector('[data-tk-ack]'), paused = st.crit && tkAcked(r, now);
+          ack.hidden = !(st.crit || ws.tkPend[r.b.id]);
+          ack.textContent = paused ? 'Paused ' + Math.ceil((60000 - (now - ws.tkAck[r.key])) / 1000) + 's' : 'Acknowledge';
+          ack.disabled = !!paused;
+          ack.classList.toggle('is-due', !ack.hidden && !paused);
+        }
+      }
+      // Every 5 minutes held in Observation, the whole tracker flashes yellow for 2 seconds.
+      if (r.g === 'obs') { var held = (now - r.since) / 1000; if (held >= 300 && held % 300 < 2) paneFlash = true; }
+      if (st.fire && !st.crit && tkLead()) {
+        var k = r.key + '|' + st.fire;
+        if (!ws.tkFired[k]) {
+          ws.tkFired[k] = Date.now(); saveWs();
+          // Sound only an alarm that just came due, not one long past when the page was opened.
+          if (now - st.due < 60000) { tkSound(st.fire, r.b.id); ws.tkPend[r.b.id] = st.fire; saveWs(); }
+          logEvent('tracker', { wr0: 'Waiting room: exam time alarm', wr10: 'Waiting room: 10 min late alarm',
+            obs3: 'Observation 3 min buzzer', obs5: 'Observation 5 min alarm' }[st.fire], tkWho(r));
+        }
+      }
+      if (st.crit && !ws.tkFired[r.key + '|obs10']) {
+        ws.tkFired[r.key + '|obs10'] = Date.now(); saveWs();
+        logEvent('tracker', 'Observation 10 min alarm', tkWho(r));
+      }
+    });
+    $('vp-track').classList.toggle('tk-pane-flash', paneFlash && shown);
+    // The 10-minute alarm repeats until every one is acknowledged. Everyone hears this one.
+    if (crits.length && Date.now() >= tkNextLoud) { tkSound('obs10', crits[0].b.id); tkNextLoud = Date.now() + (tkOverlord() ? 4000 : 2600); }
+    if (!crits.length && tkPlaying.loud) tkHush();
+    tkBanner(crits);
+  }
+  function tkWho(r) { return (suName(r.d) || r.b.name) + ' · ' + (r.d.aroom || '—') + ' · ' + centralClock(r.b.start); }
+  /** Over every tab: an Observation past 10 minutes, with Acknowledge, for every Team Lead and up. */
+  function tkBanner(crits) {
+    var box = $('vp-tk-alert'); if (!box) return;
+    box.hidden = !crits.length;
+    if (!crits.length) { box.innerHTML = ''; return; }
+    var now = nowMs();
+    var html = crits.map(function (r) {
+      return '<p><strong>' + esc(suName(r.d) || r.b.name) + '</strong> has been in Observation in ' + esc(r.d.aroom || 'an unknown room') +
+        ' for <span class="mono" data-tk-since="' + r.since + '"></span>. <button type="button" class="btn" data-tk-ack-key="' + esc(r.key) + '">Acknowledge</button></p>';
+    }).join('');
+    if (box.getAttribute('data-html') !== html) { box.innerHTML = html; box.setAttribute('data-html', html); }
+    qsa('#vp-tk-alert [data-tk-since]').forEach(function (n) { n.textContent = fmtDur((now - +n.getAttribute('data-tk-since')) / 1000); });
+  }
+  function tkAck(key) {
+    var r = tkRows.filter(function (x) { return x.key === key; })[0]; if (!r) return;
+    var crit = tkState(r, nowMs()).crit, what = crit ? 'Observation 10 min' : ({ wr0: 'Waiting room exam time', wr10: 'Waiting room 10 min late', obs5: 'Observation 5 min' }[ws.tkPend[r.b.id]] || '');
+    if (crit) { ws.tkAck[key] = nowMs(); tkNextLoud = 0; }
+    delete ws.tkPend[r.b.id]; saveWs();
+    // Stop the sound now instead of letting it run out.
+    [r.b.id].concat(crit ? ['loud'] : []).forEach(function (k) { var o = tkPlaying[k]; if (o) { try { o.stop(); } catch (e) {} delete tkPlaying[k]; } });
+    logEvent('tracker', 'Acknowledged ' + what + ' alarm' + (crit ? ' (paused 1 min)' : ''), tkWho(r));
+    tkTick();
+  }
+  document.addEventListener('click', function (e) {
+    var a = e.target.closest('[data-tk-ack-key]'); if (a) { tkAck(a.getAttribute('data-tk-ack-key')); return; }
+    var b = e.target.closest('[data-tk-ack]');
+    if (b) { e.stopPropagation(); var row = b.closest('[data-tk]'); var r = tkRows.filter(function (x) { return x.b.id === row.getAttribute('data-tk'); })[0]; if (r) tkAck(r.key); }
+  }, true);
+  /* Sounds: made in the browser, no files. Browsers allow sound only after a click on the page. */
+  var tkAudio = null;
+  function tkUnlock() {
+    try {
+      tkAudio = tkAudio || new (window.AudioContext || window.webkitAudioContext)();
+      if (tkAudio.state === 'suspended') tkAudio.resume();
+    } catch (e) {}
+    if (!HAS_TRACK) return;
+    $('vp-tk-unlock').hidden = true; $('vp-tk-unlock2').hidden = true;
+  }
+  ['pointerdown', 'keydown'].forEach(function (ev) { document.addEventListener(ev, tkUnlock, { capture: true }); });
+  /** Stop every sound playing now. */
+  function tkHush() {
+    Object.keys(tkPlaying).forEach(function (id) { try { tkPlaying[id].stop(); } catch (e) {} delete tkPlaying[id]; });
+  }
+  function tkSound(kind, id) {
+    if (!tkOn()) return;
+    // Sound Off mutes everything but the 10-minute Observation alarm: only Acknowledge pauses that.
+    // An Overlord's Silence All mutes everything, so only the flashing is left.
+    if (settings.tkMute && (kind !== 'obs10' || tkOverlord())) return;
+    if (!tkAudio || tkAudio.state !== 'running') { $('vp-tk-unlock').hidden = false; $('vp-tk-unlock2').hidden = false; return; }
+    var a = tkAudio, t0 = a.currentTime, g = a.createGain(), o = a.createOscillator();
+    var secs = { wr0: 2, wr10: 3, obs3: 2, obs5: 5, obs10: 2.4 }[kind] || 2;
+    if (tkOverlord()) secs = 1;   // an Overlord only needs a 1-second alarm
+    g.gain.value = 0.0001; g.connect(a.destination); o.connect(g);
+    if (kind === 'obs3' || kind === 'wr0') {     // low buzz: waiting room at exam time (owner, 2026-12-10)
+      o.type = 'square'; o.frequency.value = 160; g.gain.setValueAtTime(0.25, t0);
+    } else if (kind === 'obs10') {               // loud: harsh siren sweep
+      o.type = 'sawtooth';
+      for (var j = 0; j < 4; j++) { o.frequency.setValueAtTime(600, t0 + j * 0.6); o.frequency.linearRampToValueAtTime(1400, t0 + j * 0.6 + 0.55); }
+      g.gain.setValueAtTime(0.9, t0);
+    } else {                                     // alarm: two tones, back and forth
+      o.type = kind === 'obs5' ? 'triangle' : 'sine';
+      for (var i = 0; i < secs * 4; i++) { o.frequency.setValueAtTime(i % 2 ? 660 : 990, t0 + i * 0.25); g.gain.setValueAtTime(kind === 'obs5' ? 0.5 : (i % 2 ? 0.25 : 0.35), t0 + i * 0.25); }
+    }
+    g.gain.setValueAtTime(0.0001, t0 + secs);
+    o.start(t0); o.stop(t0 + secs + 0.05);
+    var slot = kind === 'obs10' ? 'loud' : id;
+    if (slot) { tkPlaying[slot] = o; o.onended = function () { if (tkPlaying[slot] === o) delete tkPlaying[slot]; }; }
+  }
+  function tkSoundLabel() {
+    setToggle($('vp-tk-sound'), !settings.tkMute);
+    $('vp-tk-sound').textContent = settings.tkMute ? (tkOverlord() ? 'All Silenced' : 'Sound Off') : (tkOverlord() ? 'Silence All' : 'Sound On');
+    $('vp-tk-sound').title = tkOverlord() ? 'Silence every alarm; only the flashing is left' : 'Mute the alarms except the 10-minute Observation alarm';
+  }
+  if (HAS_TRACK) {
+  tkSoundLabel();
+  $('vp-tk-sound').addEventListener('click', function () {
+    settings.tkMute = !settings.tkMute; saveSettings(['tkMute']);
+    tkSoundLabel();
+    if (settings.tkMute) tkHush();
+    else { tkUnlock(); tkSound('wr0'); }   // a sample, so they know it works
+  });
+  $('vp-tk-list').addEventListener('click', function (e) {
+    if (e.target.closest('[data-tk-ack]')) return;
+    var row = e.target.closest('[data-tk]'); if (!row) return;
+    var b = bookings.filter(function (x) { return x.id === row.getAttribute('data-tk'); })[0];
+    if (b) suPick(b);
+  });
+  $('vp-tk-list').addEventListener('keydown', function (e) { if (e.key === 'Enter' && e.target.matches('[data-tk]')) e.target.click(); });
+  }
+
   if (HAS_SETUP) {
   $('vp-su-clear').addEventListener('click', suClose);
   $('vp-su-form').addEventListener('input', function (e) {
@@ -2145,6 +2387,11 @@
   });
   $('vp-su-sq').addEventListener('change', function () { $('vp-su-sqother').hidden = $('vp-su-sq').value !== 'OTHER'; if (!$('vp-su-sqother').hidden) $('vp-su-sqother').focus(); });
   $('vp-su-vec').addEventListener('change', function () { $('vp-su-vecother').hidden = $('vp-su-vec').value !== 'Other'; });
+  // WR means Waiting: choosing WR sets There for to Waiting; leaving WR clears it.
+  $('vp-su-aroom').addEventListener('change', function () {
+    if ($('vp-su-aroom').value === 'WR') $('vp-su-aphase').value = 'Waiting';
+    else if ($('vp-su-aphase').value === 'Waiting') $('vp-su-aphase').value = '';
+  });
   $('vp-su-handiham').addEventListener('change', function () {
     $('vp-su-handi').disabled = !$('vp-su-handiham').checked;
     if ($('vp-su-handiham').checked) $('vp-su-handi').focus(); else $('vp-su-handi').value = '';
@@ -2158,6 +2405,7 @@
     if (d.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(d.email)) { $('vp-su-email').focus(); say(st, 'That email address does not look right.', 'error'); return; }
     if (d.age && !/^\d{1,3}$/.test(d.age)) { $('vp-su-age').focus(); say(st, 'Age must be a number.', 'error'); return; }
     if (!d.first && !d.last) { $('vp-su-first').focus(); say(st, 'The name cannot be empty.', 'error'); return; }
+    if (d.callsign && !/^[A-Z0-9]{3,8}$/.test(d.callsign)) { $('vp-su-callsign').focus(); say(st, 'A call sign is 3 to 8 letters and numbers.', 'error'); return; }
     var btn = $('vp-su-set'); btn.disabled = true; say(st, 'Setting…');
     call('setup.set', { bookingId: b.id, date: b.date, slot: b.session, applicant: suName(d), data: d }).then(function () {
       btn.disabled = false;
@@ -2182,7 +2430,10 @@
   el.date.addEventListener('change', function () { jumpPending = true; loadSchedule(); });
   el.slot.addEventListener('change', function () { jumpPending = true; renderSchedule(); renderInfo(); });
   // Every 15 seconds, so a stopwatch another VE starts or pauses shows up quickly.
-  setInterval(function () { if (me && !$('panel-session').hidden && document.visibilityState !== 'hidden') loadSchedule(); }, 15000);
+  // In the Main Room layout the list stays fresh on every tab, so the tracker's alarms reach them anywhere.
+  setInterval(function () {
+    if (me && ((!$('panel-session').hidden && document.visibilityState !== 'hidden') || tkMain())) loadSchedule();
+  }, 15000);
   document.addEventListener('visibilitychange', function () { if (me && document.visibilityState === 'visible' && !$('panel-session').hidden) loadSchedule(); });
   // Time colours move on their own between refreshes.
 
@@ -2257,6 +2508,9 @@
     main:     { size: { s1: 'narrow', s2: 'wide', s3: 'narrow', s4: 'wide' },   order: { info: 's1', list: 's2', timer: 's3', reader: 's4' } }
   };
   var SLOTS = ['s1', 's2', 's3', 's4'];
+  // December 10, 2026: every saved panel arrangement goes back to its layout's places once,
+  // after the Main Room layout and Setup moved things around (owner asked to reset panels).
+  if (ws.orderV !== 2) { ws.order = {}; ws.orderV = 2; saveWs(); }
   var popped = {};
   function currentOrder() {
     var l = work.getAttribute('data-layout'), saved = (ws.order || {})[l];
