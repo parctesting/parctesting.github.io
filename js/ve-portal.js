@@ -50,10 +50,13 @@
   /* PARC session codes. sessionFor() picks one from a booking's start time in
      Central time; the rules are listed there. */
   var SESSIONS = [
-    ['GM', 'Morning'], ['MK', 'Afternoon (weekday)'], ['MJ', 'Afternoon (weekend)'],
-    ['TW', 'Evening (Tue/Wed)'], ['SS', 'Evening (Sat/Sun)'], ['LN', 'Late Night'],
-    ['WN', 'Very Late Night'], ['VC', 'Vampire Session'], ['SP', 'Special']
+    ['GM', 'Morning'], ['MB', 'Midday'], ['TW', 'Evening (Tue/Wed)'], ['SS', 'Weekend (Sat AM, Sun PM)'],
+    ['LN', 'Late Night'], ['WN', 'Very Late Night'], ['VC', 'Vampire Session'], ['XS', 'Special']
   ];
+  /* Codes retired on 2026-12-11: MJ and MK are now MB, and SP (Special) is now XS.
+     Older records and saved settings are read as the new code. */
+  var SESSION_ALIAS = { MJ: 'MB', MK: 'MB', SP: 'XS' };
+  function slotCode(code) { return SESSION_ALIAS[code] || code || ''; }
   /* SQ: how the applicant found PARC. Alphabetical, Other last; Other's code is
      whatever the VE types, stored as "OTHER:<text>". */
   var SQ = [['ARRL', 'ARRL'], ['HRP', 'Ham Radio Prep'], ['HS', 'Hamstudy.org'], ['ONL', 'Online Search'],
@@ -65,6 +68,14 @@
 
   /* Main Room Setup (Pre-Load). A booking's setup is every SET on it, oldest first. */
   var SETUP_CODE = { F: 'Foxtrot', I: 'India', R: 'Romeo', S: 'Sierra', D: 'Delta' };
+  var TROUBLE = { T: 'Technical setup issues', TT: 'Technically challenged', TTA: 'Tech challenged with attitude',
+    TTTA: 'Severely technically challenged', TATA: 'Know it all' };
+  /** Domestic and International, short: USA and INTL. */
+  function originShort(d) { return d.origin === 'F' ? 'INTL' : 'USA'; }
+  function troubleChip(d) {
+    if (!d.trouble) return '';
+    return '<span class="vp-su-chip vp-su-chip--trouble" title="' + esc(TROUBLE[d.trouble] + (d.troubleNote ? ': ' + d.troubleNote : '')) + '">⚑ ' + esc(d.trouble) + '</span>';
+  }
   function suLatest(b) { var l = b && b.setup; return l && l.length ? l[l.length - 1] : null; }
   function suName(d) { return d ? [d.first, d.middle, d.last, d.suffix].filter(Boolean).join(' ') : ''; }
   function splitName(full) {
@@ -73,13 +84,20 @@
     else if (t.length > 1 && /,$/.test(t[t.length - 2]) && /^(jr|sr|ii|iii|iv|v|vi)\.?$/i.test(t[t.length - 1])) { suffix = t.pop(); t[t.length - 1] = t[t.length - 1].replace(/,$/, ''); }
     return { first: t[0] || '', middle: t.length > 2 ? t.slice(1, -1).join(' ') : '', last: t.length > 1 ? t[t.length - 1] : '', suffix: suffix };
   }
-  /** Small chips for what was set: status code, Foreign, VEC, HandiHam, applicant status, a note. */
-  function suChips(su) {
+  /** Small chips for what was set: room and Mode, status code, USA or INTL, trouble, VEC, HandiHam, applicant status, a note. */
+  /*
+   * done: the exam is finished, so where they are, the Setup Status and the applicant
+   * status ("Testing") no longer apply and are left off (owner, 2026-12-11).
+   */
+  function suChips(su, done, sess) {
     if (!su) return '';
-    var d = su.data || {}, c = [];
+    var d = Object.assign({}, su.data || {}), c = [];
+    if (sess) c.push(sessChip(sess));
+    if (done) { delete d.aroom; delete d.aphase; delete d.code; delete d.astatus; }
     if (d.aroom || d.aphase) c.push('<span class="vp-su-chip vp-su-chip--room" title="Where the applicant is">' + esc([d.aroom, d.aphase].filter(Boolean).join(' · ')) + '</span>');
     if (d.code) c.push('<span class="vp-su-chip vp-su-chip--code" title="Setup Status: ' + esc(SETUP_CODE[d.code] || '') + '">' + esc(d.code) + '</span>');
-    if (d.origin === 'F') c.push('<span class="vp-su-chip">Foreign</span>');
+    c.push('<span class="vp-su-chip" title="' + (d.origin === 'F' ? 'International' : 'Domestic') + '">' + originShort(d) + '</span>');
+    if (d.trouble) c.push(troubleChip(d));
     if (d.vec && d.vec !== 'ARRL') c.push('<span class="vp-su-chip">' + esc(d.vec === 'Other' ? (d.vecOther || 'Other VEC') : d.vec) + '</span>');
     if (d.handiham) c.push('<span class="vp-su-chip vp-su-chip--handi">HandiHam' + (d.handi ? ' · ' + esc(d.handi) : '') + '</span>');
     if (d.astatus && d.astatus !== 'Scheduled') c.push('<span class="vp-su-chip vp-su-chip--st">' + esc(d.astatus) + '</span>');
@@ -87,8 +105,16 @@
     return c.join(' ');
   }
   function sessionLabel(code) { return SESSION_NAME[code] ? code + ' · ' + SESSION_NAME[code] : (code || ''); }
+  /** The applicant's session, from their booked time: shown wherever the applicant is (owner, 2026-12-11). */
+  function sessChip(code) {
+    code = slotCode(code); if (!code) return '';
+    return '<span class="vp-sess" title="Session: ' + esc(sessionLabel(code)) + '">' + esc(code) + '</span>';
+  }
   /* RM0 is the main room (or the only room); RM1 and up are breakout rooms. */
-  var ROOMS = ['RM0', 'RM1', 'RM2', 'RM3', 'RM4', 'RM5', 'RM6', 'RM7', 'RM8', 'RM9'];
+  var ROOMS = ['RM0', 'RM1', 'RM2', 'RM3', 'RM4', 'RM5', 'RM6', 'RM7', 'RM8', 'RM9', 'RM10'];
+  /* Where the bot posts a result: by the Session in My Session (bot/portal_queue.py RESULT_CHATS). */
+  var RESULT_CIRCLE = { GM: 'PARC VE Gailey Morning', VC: 'PARC VE Early Morning', LN: 'PARC VE Late Night Team', WN: 'PARC VE Late Night Team' };
+  function resultCircle(slot) { return RESULT_CIRCLE[slot] || 'PARC EXAM Communications'; }
   var ROOM_OPTS = ROOMS.map(function (r, i) { return [r, i ? r + ' · Breakout ' + i : 'RM0 · Main']; });
   /* VE functions, for a session and for an individual exam. */
   var FUNCS = [
@@ -139,29 +165,33 @@
     return { dow: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(p.weekday), mins: (+p.hour % 24) * 60 + +p.minute };
   }
   /**
-   * The PARC session code for an exam starting at d (Central time).
-   * Each window includes its start and stops just before its end:
-   *   12:00-2:59 AM  VC  Vampire Session
-   *    7:00-7:59 AM  GM  Morning
-   *   12:00-12:59 PM MK  Afternoon, Mon-Fri   |  MJ Sat/Sun
-   *    5:00-6:59 PM  TW  Evening, Tue/Wed     |  SS Sat/Sun
-   *    7:00-8:59 PM  LN  Late Night
-   *   11:00-11:59 PM WN  Very Late Night
-   *   any other time SP  Special  (including 5-7 PM Mon, Thu and Fri)
+   * The PARC session code for an exam starting at d (Central time), from the
+   * owner's session schedule of 2026-12-11. Each window includes its start and
+   * stops just before its end. Keep in step with sessionFor_() in the Apps Script
+   * and session_rules.py in the bot.
+   *   12:00-2:59 AM  VC  Vampire Session, every day
+   *    6:00-8:59 AM  SS  Saturday
+   *    7:00-8:59 AM  GM  Morning, every day but Saturday
+   *   12:00-1:59 PM  MB  Midday, every day (formerly MK and MJ)
+   *    5:00-6:59 PM  TW  Tuesday and Wednesday  |  SS Sunday
+   *    7:00-8:59 PM  LN  Late Night, every day
+   *   11:00-11:59 PM WN  Very Late Night, every day
+   *   any other time XS  Special (formerly SP)
    */
   function sessionFor(d) {
-    var c = centralParts(d), m = c.mins, weekend = c.dow === 0 || c.dow === 6;
+    var c = centralParts(d), m = c.mins;
     if (m < 180) return 'VC';
-    if (m >= 420 && m < 480) return 'GM';
-    if (m >= 720 && m < 780) return weekend ? 'MJ' : 'MK';
+    if (c.dow === 6 && m >= 360 && m < 540) return 'SS';
+    if (m >= 420 && m < 540) return 'GM';
+    if (m >= 720 && m < 840) return 'MB';
     if (m >= 1020 && m < 1140) {
       if (c.dow === 2 || c.dow === 3) return 'TW';
-      if (weekend) return 'SS';
-      return 'SP';
+      if (c.dow === 0) return 'SS';
+      return 'XS';
     }
     if (m >= 1140 && m < 1260) return 'LN';
     if (m >= 1380) return 'WN';
-    return 'SP';
+    return 'XS';
   }
   function defaultSlot() { return sessionFor(new Date()); }
   /** A Date for a wall-clock time in Central on a YYYY-MM-DD day. */
@@ -277,6 +307,7 @@
         [rec.applicant, rec.exam, rec.score != null ? rec.score + '/' + rec.out : '', rec.elapsed ? Math.round(rec.elapsed / 60) + ' min' : '',
          rec.sq ? 'SQ ' + sq(rec.sq) : '', rec.slot, rec.room].filter(Boolean).join(' · ')];
       case 'results.verify':  return [r.undo ? 'Undid verification' : 'Verified result', 'result ' + r.id];
+      case 'rooms.ready':     return [r.ready ? 'Room READY' : 'Room READY off', [r.slot, r.room].filter(Boolean).join(' · ')];
       case 'setup.set':       return ['Applicant setup (SET)', (r.applicant || '') + (r._changed ? ' · ' + r._changed : '')];
       case 'sq.set':          return ['Set SQ', sq(r.sq)];
       case 'session.checkin': return ['Checked in', [r.date, r.slot, r.room, r.func].filter(Boolean).join(' · ')];
@@ -517,6 +548,29 @@
     return { call: v.call, name: v.name, role: v.role, status: v.status, vecs: v.vecs, tz: v.tz,
       phone: v.phone, email: v.email, telegram: v.telegram, mobile: v.phone, home: '', hoip: '' };
   }
+  /* Demo Room Status Bar: same rules as roomsFor_ and roomWhere_ in Code.gs. */
+  function demoRooms(db, date, slot) {
+    var saved = db.rooms || {};
+    return ['WR', 'R0', 'R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R8', 'R9', 'R10'].map(function (id) {
+      var x = saved[date + '|' + slot + '|' + id], task = x ? x.task || '' : '';
+      var on = x ? !!x.on && (id === 'WR' || !!task) : id === 'WR';
+      var ready = !!(x && x.ready && on && (task === 'Testing' || task === 'Tech Support'));
+      if (ready) ready = !db.bookings.some(function (b) { var w = demoWhere(db, b); return w && w.room === id && new Date(w.at) >= new Date(x.readyAt); });
+      return { room: id, on: on, task: task, ready: ready, readyBy: ready ? x.readyBy : '' };
+    });
+  }
+  function demoWhere(db, b) {
+    var best = null;
+    var put = function (room, at, by) { if (!best || new Date(at) >= new Date(best.at)) best = { room: room, at: at, by: by }; };
+    (db.roomlog || []).forEach(function (x) { if (x.bookingId === b.id) put(x.room, x.at, x.by); });
+    var l = b.setup || [];
+    if (l.length) {
+      var rm = function (dd) { return dd.aphase === 'Departed' ? '' : (dd.aroom || ''); }, room = rm(l[l.length - 1].data), since = l[l.length - 1];
+      for (var i = l.length - 2; i >= 0; i--) { if (rm(l[i].data) === room) since = l[i]; else break; }
+      put(room, since.at, since.by);
+    }
+    return best;
+  }
   function demo(action, d) {
     var db = demoDb();
     if (action === 'me' || action === 'signin') {
@@ -557,7 +611,8 @@
         list.push(replPlaceholder(x));
       });
       list.sort(function (a, c) { return a.start < c.start ? -1 : 1; });
-      return { ok: true, bookings: list.map(function (b) {
+      return { ok: true, rooms: d.slot ? demoRooms(db, d.roomsDate || from, d.slot) : undefined, bookings: list.map(function (b) {
+        b.where = demoWhere(db, b);
         if (!lead) { delete b.phone; delete b.email; delete b.frn; delete b.pin; }   // Team Lead and up (a VE: exam.ids on Load)
         if (b.setup) {
           // A VE sees the newest SET only, without address, phone or email.
@@ -583,7 +638,7 @@
         var keys = {};
         db.bookings.forEach(function (b) { if (b.date === d.date && b.session === d.slot) keys[b.id] = 1; });
         return Object.assign({ name: veName(x.call), exams: db.crew.filter(function (c) { return c.call === x.call && keys[c.key]; }).length }, x);
-      }), examtools: d.slot === 'SP' ? null : {
+      }), examtools: d.slot === 'XS' ? null : {
         // Demo: two VEs on the ExamTools session who never checked in, plus everyone who did.
         calls: db.sessionVes.filter(function (x) { return x.date === d.date && x.slot === d.slot; }).map(function (x) { return x.call; }).slice(1).concat(['KD0XAE', 'KD0XAJ']),
         updated: new Date().toISOString(), session: 'demo' }, etProtected: DEMO_ET_PROTECTED,
@@ -626,7 +681,42 @@
       db.sessionVes = db.sessionVes.filter(function (x) { return !(x.date === d.date && x.slot === d.slot && x.call === d.call); });
       demoSave(db); return { ok: true };
     }
+    if (action === 'rooms.set') {
+      demoNeed('Overlord');
+      var rlist = demoRooms(db, d.date, d.slot), rr = rlist.filter(function (x) { return x.room === d.room; })[0];
+      if (!rr) throw new Error('Unknown room.');
+      var task = d.task === undefined ? rr.task : (d.task || '');
+
+      db.rooms = db.rooms || {};
+      var on0 = d.on === undefined ? (task ? true : rr.on) : !!d.on;
+      if (d.room !== 'WR' && !task) on0 = false;   // no task = off
+      var old0 = db.rooms[d.date + '|' + d.slot + '|' + d.room] || {}, keep0 = !!old0.ready && on0 && (task === 'Testing' || task === 'Tech Support');
+      db.rooms[d.date + '|' + d.slot + '|' + d.room] = { on: on0, task: task, by: me.call, at: new Date().toISOString(),
+        ready: keep0, readyBy: keep0 ? old0.readyBy : '', readyAt: keep0 ? old0.readyAt : '' };
+      demoSave(db); return { ok: true, rooms: demoRooms(db, d.date, d.slot) };
+    }
+    if (action === 'rooms.ready') {
+      if (me.role !== 'Overlord') {
+        var sv0 = db.sessionVes.filter(function (x) { return x.date === d.date && x.slot === d.slot && x.call === me.call; })[0];
+        var mine0 = sv0 && /^RM\d{1,2}$/.test(sv0.room || '') ? 'R' + sv0.room.slice(2) : '';
+        if (mine0 !== d.room) throw new Error('Check in to ' + d.room.replace('R', 'RM') + ' first: READY is for the room you are assigned to.');
+      }
+      var cur1 = demoRooms(db, d.date, d.slot).filter(function (x) { return x.room === d.room; })[0];
+      if (d.ready && (!cur1.on || (cur1.task !== 'Testing' && cur1.task !== 'Tech Support'))) throw new Error(d.room + ' must be set to Testing or Tech Support before it can be READY.');
+      db.rooms = db.rooms || {};
+      var k1 = d.date + '|' + d.slot + '|' + d.room, x1 = db.rooms[k1] || { on: cur1.on, task: cur1.task };
+      x1.ready = !!d.ready; x1.readyBy = d.ready ? me.call : ''; x1.readyAt = d.ready ? new Date().toISOString() : '';
+      db.rooms[k1] = x1; demoSave(db); return { ok: true, rooms: demoRooms(db, d.date, d.slot) };
+    }
+    if (action === 'rooms.move') {
+      demoNeed('Overlord');
+      if (!d.bookingId) throw new Error('Load an applicant first.');
+      (db.roomlog = db.roomlog || []).push({ at: new Date().toISOString(), bookingId: d.bookingId, room: d.room || '', by: me.call });
+      if (d.room) { db.rooms = db.rooms || {}; var k0 = d.date + '|' + d.slot + '|' + d.room, cur0 = demoRooms(db, d.date, d.slot).filter(function (x) { return x.room === d.room; })[0]; if (!cur0.on) db.rooms[k0] = { on: true, task: cur0.task }; }
+      demoSave(db); return { ok: true };
+    }
     if (action === 'exam.assign') {
+      if (d.bookingId && (!d.call || d.call === me.call) && /^RM\d{1,2}$/.test(d.room || '')) (db.roomlog = db.roomlog || []).push({ at: new Date().toISOString(), bookingId: d.bookingId, room: 'R' + d.room.slice(2), by: me.call });
       var who = d.call && d.call !== me.call ? (demoNeed('Team Lead'), d.call) : me.call;
       var cr = db.crew.filter(function (x) { return x.key === d.key && x.call === who; })[0];
       if (!cr) { cr = { key: d.key, bookingId: d.bookingId || '', applicant: d.applicant || '', date: d.date, call: who, events: [], loads: [] }; db.crew.push(cr); }
@@ -1174,6 +1264,7 @@
     });
     swRender();
     tickLive();
+    tickTMinus();
     tkTick();
     if (boardHasRunning && !$('panel-board').hidden) renderBoard();
   }
@@ -1221,6 +1312,7 @@
   fillSelect(el.examFunc, FUNC_OPTS, 'Same as session');
   // The date and session come from the clock (owner, 2026-12-09); only an applicant still
   // loaded keeps the day and session they were loaded under, since their result is filed there.
+  ws.slot = slotCode(ws.slot);
   var held = (ws.bookingId || ws.recId) && ws.date >= centralDate(new Date(Date.now() - 86400000)) && SESSION_NAME[ws.slot];
   el.date.value = held ? ws.date : centralDate();
   el.slot.value = held ? ws.slot : defaultSlot();
@@ -1376,6 +1468,8 @@
       var first = !ws.recId;
       if (first) { ws.recId = uid(); }
       if (first || ws.reported) reportProgress(); else shareTimer();
+      // Timing an applicant puts them in this VE's room on the Room Status Bar.
+      if (ws.bookingId) assignMe();
       // A walk-in has no booking: starting the stopwatch puts this VE on the exam's manifest.
       if (first && !ws.bookingId) assignMe(true);
       if (!el.applicant.value.trim()) say(el.status, 'Enter the applicant name so the Team Lead can see who is testing.', 'error');
@@ -1400,7 +1494,7 @@
   function currentRec(status) {
     var x = EXAMS[exam()], score = el.score.value === '' ? null : +el.score.value;
     var rec = {
-      id: ws.recId, date: el.date.value, slot: el.slot.value, room: el.examRoom.value, func: myExamFunc(),
+      id: ws.recId, date: el.date.value, slot: resultSlot(), room: el.examRoom.value, func: myExamFunc(),
       applicant: el.applicant.value.trim(), exam: exam(), started: ws.started || new Date().toISOString(),
       elapsed: status === 'In progress' ? null : Math.round(swElapsed()), score: status === 'In progress' ? null : score,
       out: x.out, status: status, bookingId: ws.bookingId || '', scheduled: ws.scheduled || '', sq: sqValue(),
@@ -1568,7 +1662,7 @@
     }
     say(st, 'Checking in…');
     call('session.checkin', { date: el.date.value, slot: el.slot.value, room: el.myRoom.value, func: f }).then(function () {
-      ws.checkedIn = el.date.value + '|' + el.slot.value; saveWs();
+      ws.checkedIn = el.date.value + '|' + el.slot.value; saveWs(); renderReady();
       say(st, '✓ ' + el.slot.value + ' · ' + el.myRoom.value + ' · ' + f, 'ok');
       $('vp-checkin').textContent = 'Update';
     }).catch(function (err) { say(st, err.message, 'error'); });
@@ -1578,7 +1672,7 @@
   function onMyFunc() {
     ws.myRoom = el.myRoom.value; ws.myFunc = myPick.multi() ? (myPick.get() || 'MULTI') : myPick.get(); ws.mySign = false;
     if (!ws.recId && !ws.bookingId) { el.examRoom.value = el.myRoom.value; ws.examRoom = el.myRoom.value; }
-    saveWs(); applyLayout(); renderInfo();
+    saveWs(); applyLayout(); renderInfo(); renderReady();
     if (checkedIn()) checkIn(true);
   }
   el.myRoom.addEventListener('change', onMyFunc);
@@ -1646,14 +1740,14 @@
     renderInfo();
   }
   function renderInfo() {
-    renderCur();
+    renderCur(); renderPostTo();
     // Reader layout: the facts move up to the Current Applicant strip; this panel keeps the Exam Notes.
     var readL = work && work.getAttribute('data-layout') === 'read';
     $('vp-info-h').textContent = readL ? 'Exam Notes' : 'Applicant';
     if (readL) $('vp-obs').open = true;
     var body = $('vp-info-body'), m = ws.meta || {}, name = el.applicant.value.trim();
     $('vp-info-full').hidden = !(me && rank(me.role) >= 2 && name);
-    $('vp-info-session').textContent = sessionLabel(el.slot.value) + ' · ' + el.examRoom.value;
+    $('vp-info-session').textContent = sessionLabel(resultSlot()) + ' · ' + el.examRoom.value;
     if (!name) {
       body.innerHTML = '<p class="vp-empty">No applicant loaded. Select <strong>Load</strong> in Session Applicants, or type a walk-in\'s name in Exam Details.</p>';
       return;
@@ -1681,7 +1775,9 @@
     if (!su) return '';
     var d = su.data || {};
     return '<div class="vp-su-alert"><p>' + suChips(su) + ' <span class="vp-su-by">SET by ' + esc(su.byName || su.by) + ' ' + esc(su.by) +
-      ' · ' + esc(centralClock(su.at)) + ' CT</span></p>' + (d.notes ? '<p class="vp-su-alert__note">' + esc(d.notes) + '</p>' : '') + '</div>';
+      ' · ' + esc(centralClock(su.at)) + ' CT</span></p>' +
+      (d.trouble ? '<p class="vp-su-alert__trouble">⚑ ' + esc(d.trouble) + ' · ' + esc(TROUBLE[d.trouble]) + (d.troubleNote ? ': ' + esc(d.troubleNote) : '') + '</p>' : '') +
+      (d.notes ? '<p class="vp-su-alert__note">' + esc(d.notes) + '</p>' : '') + '</div>';
   }
   function renderCur() {
     var main = $('vp-cur-main'), sub = $('vp-cur-sub'); if (!main) return;
@@ -1708,7 +1804,7 @@
     bits.push(m.start ? 'Booked ' + esc(centralClock(m.start)) + ' CT' : 'Walk-in');
     if (m.exams && m.exams.length > 1) bits.push('Booked ' + esc(m.exams.join(', ')));
     bits.push('Age <span class="mono">' + esc(ageOut(age)) + '</span>');
-    bits.push(esc(sessionLabel(el.slot.value)) + ' · ' + esc(el.examRoom.value));
+    bits.push(esc(sessionLabel(m.start ? sessionFor(new Date(m.start)) : el.slot.value)) + ' · ' + esc(el.examRoom.value));
     if (m.setup) bits.push(suChips(m.setup) + (m.setup.data.notes ? ' <span class="vp-su-alert__note">' + esc(m.setup.data.notes) + '</span>' : ''));
     sub.innerHTML = bits.join('<span class="vp-cur__sep" aria-hidden="true">·</span>');
   }
@@ -1818,8 +1914,10 @@
     $('vp-sched-range').textContent = weekOpen
       ? 'Week of ' + dayLabel(range[0]) + ' – ' + dayLabel(range[1]) + '. Scroll through every session.'
       : dayLabel(el.date.value, true) + '. Scroll through every session today.';
-    return call('schedule.list', { from: range[0], to: range[1] }).then(function (res) {
+    return call('schedule.list', { from: range[0], to: range[1], slot: el.slot.value, roomsDate: el.date.value }).then(function (res) {
       bookings = res.bookings || [];
+      bookings.forEach(function (b) { b.session = slotCode(b.session); });
+      if (res.rooms) { rooms = res.rooms; roomsFor = el.date.value + '|' + el.slot.value; }
       // A Team Lead or Admin may enter the SQ after the VE loaded the applicant.
       if (ws.bookingId && !sqValue()) {
         var mineB = bookings.filter(function (b) { return b.id === ws.bookingId; })[0];
@@ -1842,6 +1940,7 @@
       suShow();
       renderSchedule();
       tkRender();
+      renderRooms();
       say(sync, 'Updated ' + new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }), 'ok');
     }).catch(function (err) { say(sync, err.message, 'error'); });
   }
@@ -1881,7 +1980,7 @@
       // Rescheduled: one flat grey row, with nothing to load, set or count down.
       if (b.status === 'Rescheduled') {
         html += '<tr class="is-resched">' +
-          '<td data-label="Time"><span class="vp-time">' + esc(centralClock(b.start)) + '</span></td>' +
+          '<td data-label="Time"><span class="vp-time">' + esc(centralClock(b.start)) + '</span> ' + sessChip(b.session) + '</td>' +
           '<td data-label="Applicant"><span class="vp-name">' + esc(b.name) + '</span>' +
             '<span class="vp-sub">' + [b.callsign ? '<span class="mono">' + esc(b.callsign) + '</span>' : 'No call sign', esc([b.city, b.state].filter(Boolean).join(', '))].filter(Boolean).join(' · ') + '</span></td>' +
           '<td data-label="Exam">' + (b.exams.length ? examBadges(b.exams) : '—') + '</td>' +
@@ -1912,7 +2011,8 @@
       if (canSetup && b.status !== 'Pending') btns += ' <button type="button" class="btn vp-su-btn' + (inSetup ? ' is-on' : '') + '" data-setup="' + esc(b.id) + '" title="Pre-Load: set ' + esc(shownName) + ' up in the Setup pane">Setup</button>';
       var where = [su && su.data.city || b.city, su && su.data.state || b.state].filter(Boolean).join(', ');
       html += '<tr class="' + (mine ? 'is-current' : '') + (b.status === 'Done' ? ' is-done' : '') + (k === cur ? ' in-current' : '') + (inSetup ? ' is-setup' : '') + '">' +
-        '<td data-label="Time"><span class="vp-time' + (ts ? ' vp-time--' + ts : '') + '">' + esc(centralClock(b.start)) + '</span></td>' +
+        '<td data-label="Time"><span class="vp-time' + (ts ? ' vp-time--' + ts : '') + '">' + esc(centralClock(b.start)) + '</span> ' + sessChip(b.session) +
+          (b.status === 'Done' ? '' : '<span class="vp-tminus mono" data-start="' + new Date(b.start).getTime() + '">' + tMinus(new Date(b.start).getTime()) + '</span>') + '</td>' +
         '<td data-label="Applicant"><span class="vp-name">' + esc(shownName) + '</span> ' + (isYouth(suAge) ? '<span class="vp-youth">YOUTH</span>' : '') +
           (b.replacement ? ' <span class="vp-repltag">REPLACEMENT</span>' : '') +
           (b.status === 'In progress' ? ' <span class="vp-mini-status">' + esc(b.ve === (me && me.call) ? 'you' : b.ve) + '</span>' : '') +
@@ -1920,7 +2020,7 @@
           (b.bookedAs ? '<span class="vp-sub vp-booked">Booked as ' + esc(b.bookedAs) + '</span>' : '') +
           (suNm && normName(suNm) !== normName(b.name) ? '<span class="vp-sub vp-su-old">booked as ' + esc(b.name) + '</span>' : '') +
           '<span class="vp-sub">' + [(su && su.data.callsign || b.callsign) ? '<span class="mono">' + esc((su && su.data.callsign || b.callsign).toUpperCase()) + '</span>' : 'No call sign', esc(where)].filter(Boolean).join(' · ') + '</span>' +
-          (su ? '<span class="vp-sub vp-su-line">' + suChips(su) + ' <span class="vp-su-by">SET ' + esc(su.by) + ' ' + esc(centralClock(su.at)) + '</span></span>' : '') + '</td>' +
+          (su ? '<span class="vp-sub vp-su-line">' + suChips(su, b.status === 'Done') + ' <span class="vp-su-by">SET ' + esc(su.by) + ' ' + esc(centralClock(su.at)) + '</span></span>' : '') + '</td>' +
         '<td data-label="Exam">' + (b.exams.length ? examBadges(b.exams) : '<span class="dash-tag">—</span>') + '</td>' +
         '<td data-label="FRN · PIN" class="mono vp-col-x">' + (b.frn === undefined && b.pin === undefined && !b.replacement
           ? '<span class="dash-tag">Shown on Load</span>'
@@ -2036,7 +2136,7 @@
       if (b) suPick(b, true);
     }
   }
-  if (HAS_SETUP) fillSelect($('vp-su-sq'), SQ.concat([['OTHER', 'Other']]), 'SQ…');
+  if (HAS_SETUP) fillSelect($('vp-su-sq'), SQ.concat([['OTHER', 'Other']]), 'SQ Needed');
   /** What the booking sheet says, as the first value of each field. */
   function suBase(b) {
     return Object.assign(splitName(b.name), { callsign: (b.callsign || '').toUpperCase(), city: b.city || '', state: b.state || '',
@@ -2076,6 +2176,7 @@
     if (d.vec === 'Other' && $('vp-su-vecother').value.trim()) d.vecOther = $('vp-su-vecother').value.trim();
     if ($('vp-su-handiham').checked) { d.handiham = '1'; if ($('vp-su-handi').value) d.handi = $('vp-su-handi').value; }
     d.astatus = $('vp-su-astatus').value;
+    if ($('vp-su-trouble') && $('vp-su-trouble').value) { d.trouble = $('vp-su-trouble').value; if ($('vp-su-troublenote').value.trim()) d.troubleNote = $('vp-su-troublenote').value.trim(); }
     if ($('vp-su-aroom').value) d.aroom = $('vp-su-aroom').value;
     if ($('vp-su-aphase').value) d.aphase = $('vp-su-aphase').value;
     if ($('vp-su-notes').value.trim()) d.notes = $('vp-su-notes').value.trim();
@@ -2101,6 +2202,8 @@
   }
   function suFill(b) {
     var su = suLatest(b), d = Object.assign({}, suBase(b), { origin: 'D', code: 'F', vec: 'ARRL', astatus: 'Scheduled' }, su ? su.data : {});
+    // A finished exam starts clear: no room, no Mode, Setup Status back to F, not Testing.
+    if (b.status === 'Done') { d.aroom = ''; d.aphase = ''; d.code = 'F'; if (d.astatus === 'Testing') d.astatus = 'Scheduled'; }
     SU_TEXT.forEach(function (k) { $('vp-su-' + k).value = d[k] || ''; });
     var sq = d.sq || '';
     $('vp-su-sq').value = sq.indexOf('OTHER:') === 0 ? 'OTHER' : sq;
@@ -2111,6 +2214,7 @@
     $('vp-su-vec').value = d.vec; $('vp-su-vecother').value = d.vecOther || ''; $('vp-su-vecother').hidden = d.vec !== 'Other';
     $('vp-su-handiham').checked = !!d.handiham; $('vp-su-handi').value = d.handi || ''; $('vp-su-handi').disabled = !d.handiham;
     $('vp-su-astatus').value = d.astatus || 'Scheduled';
+    if ($('vp-su-trouble')) { $('vp-su-trouble').value = d.trouble || ''; $('vp-su-troublenote').value = d.troubleNote || ''; $('vp-su-troublenote').disabled = !d.trouble; }
     $('vp-su-aroom').value = d.aroom || ''; $('vp-su-aphase').value = d.aphase || '';
     $('vp-su-notes').value = d.notes || '';
     suDirty = false;
@@ -2141,7 +2245,7 @@
   }
 
   /* ================================================ Applicant Tracker */
-  // Every applicant SET with a Room or There for on the day shown. Groups, in order:
+  // Every applicant SET with a Room or Mode on the day shown. Groups, in order:
   // Observation (longest timer first), Waiting Room (earliest exam first), Tech Support
   // and Setup (longest timer first), then anything else (Testing).
   //   WR (light blue): 5 min before the exam it flashes slowly; at the exam time a 2 s
@@ -2170,7 +2274,7 @@
   function tkLead() { return !!(me && rank(me.role) >= 1 && tkMain()); }
   function tkOn() { return !!(me && tkMain()); }
   function tkOverlord() { return !!(me && me.role === 'Overlord'); }
-  /** When the applicant went into their current Room and There for: the first SET of that run. */
+  /** When the applicant went into their current Room and Mode: the first SET of that run. */
   function tkSince(b) {
     var l = b.setup || [], cur = suLatest(b), at = cur.at;
     for (var i = l.length - 2; i >= 0; i--) {
@@ -2186,7 +2290,7 @@
     tkRows = bookings.filter(function (b) {
       var su = suLatest(b);
       if (!su || b.date !== day || b.status === 'Done' || b.status === 'Pending') return false;
-      return (su.data.aroom || su.data.aphase) && TK_CLOSED.indexOf(su.data.astatus) < 0;
+      return (su.data.aroom || su.data.aphase) && su.data.aphase !== 'Departed' && TK_CLOSED.indexOf(su.data.astatus) < 0;
     }).map(function (b) {
       var su = suLatest(b);
       return { b: b, d: su.data, g: tkGroup(su.data), since: tkSince(b), key: b.id + '|' + su.at };
@@ -2210,36 +2314,52 @@
         var head = !i || tkRows[i - 1].g !== r.g ? '<li class="vp-tk__grp vp-tk__grp--' + r.g + '" role="presentation"><span>' + TK_LABEL[r.g] + '</span></li>' : '';
         return head + '<li class="vp-tk__row" data-tk="' + esc(b.id) + '" tabindex="0" title="Open ' + esc(suName(d) || b.name) + ' in Setup">' +
           '<span class="vp-tk__time mono">' + esc(centralClock(b.start)) + '</span>' +
-          '<span class="vp-tk__room">' + esc(d.aroom || '—') + '</span>' +
+          '<span class="vp-tk__room">' + esc((b.where && b.where.room) || d.aroom || '—') + '</span>' +
           '<span class="vp-tk__name">' + esc(suName(d) || b.name) + '</span>' +
           '<span class="vp-tk__timer mono" data-tk-timer>00:00</span>' +
-          '<span class="vp-tk__facts">' + (b.exams.length ? examBadges(b.exams) : '') +
-            '<span>' + esc(d.aphase || '—') + '</span>' +
+          '<span class="vp-tk__facts">' + sessChip(b.session) + (b.exams.length ? examBadges(b.exams) : '') +
+            '<span class="vp-tk__mode">' + esc((d.aphase || '—').toUpperCase()) + '</span>' +
             '<span>SQ ' + (sq ? esc(sqText(sq)) : '<span class="vp-sqtag is-needed">Needed</span>') + '</span>' +
             '<span>Age ' + esc(ageOut(d.age ? +d.age : b.age)) + '</span>' +
-            '<span>' + (d.origin === 'F' ? 'Foreign' : 'Domestic') + '</span>' +
-            '<span title="Setup Status">' + esc(code) + ' · ' + esc(SETUP_CODE[code]) + '</span>' +
+            '<span title="' + (d.origin === 'F' ? 'International' : 'Domestic') + '">' + originShort(d) + '</span>' +
+            // Setup Status letter in bold, then the trouble flag in brackets: "F · Foxtrot [TTA]".
+            '<span title="Setup Status"><strong>' + esc(code) + '</strong> · ' + esc(SETUP_CODE[code]) +
+              (d.trouble ? ' <strong class="vp-tk__trouble" title="' + esc(TROUBLE[d.trouble] + (d.troubleNote ? ': ' + d.troubleNote : '')) + '">[' + esc(d.trouble) + ']</strong>' : '') + '</span>' +
           '</span>' +
           '<button type="button" class="btn vp-tk__ack" data-tk-ack hidden>Acknowledge</button></li>';
       }).join('');
     }
     tkTick();
   }
+  /*
+   * Alarm steps (owner, 2026-12-10, 3:14 PM):
+   *   WR, from the exam time: at the time 1 s (low buzz); 10 and 15 min late 2 s;
+   *     then every 5 min 3 s, 4 s, 5 s … (one second longer each time).
+   *   Observation, from when it was SET: 5 and 10 min 1 s; 15 min the siren that
+   *     repeats until acknowledged, with the banner on every tab.
+   * fire names the step (each sounds once), sound and secs say what it plays.
+   */
   function tkState(r, now) {
     var t = (now - r.since) / 1000, g = 'vp-tk__row tk-' + r.g;
     if (r.g === 'obs') {
-      if (t >= 600) return { cls: g + ' tk-obs-crit', fire: 'obs10', crit: true };
-      if (t >= 300) return { cls: g + ' tk-obs-rapid', fire: 'obs5', due: r.since + 300000 };
-      // No sound in the first 5 minutes of Observation (owner, 2026-12-10): from 3 min it just keeps flashing.
+      if (t >= 900) return { cls: g + ' tk-obs-crit', crit: true };
+      if (t >= 600) return { cls: g + ' tk-obs-rapid', fire: 'obs10', sound: 'alarm', secs: 1, due: r.since + 600000, label: 'Observation 10 min' };
+      if (t >= 300) return { cls: g + ' tk-obs-rapid', fire: 'obs5', sound: 'alarm', secs: 1, due: r.since + 300000, label: 'Observation 5 min' };
+      // Nothing sounds in the first 5 minutes; from 3 min the line just keeps flashing.
       if (t >= 180) return { cls: g + ' tk-obs-flash' };
       if ((t >= 60 && t < 64) || (t >= 120 && t < 125)) return { cls: g + ' tk-obs-flash' };
       return { cls: g };
     }
     if (r.g === 'wr') {
-      var start = new Date(r.b.start).getTime(), toExam = (start - now) / 1000;
-      if (toExam <= -600) return { cls: g + ' tk-wr-late', fire: 'wr10', due: start + 600000 };
-      if (toExam <= 0) return { cls: g + ' tk-wr-due', fire: 'wr0', due: start };
-      if (toExam <= 300) return { cls: g + ' tk-wr-soon' };
+      var start = new Date(r.b.start).getTime(), late = (now - start) / 60000;
+      if (late >= 20) {
+        var n = Math.floor(late / 5) * 5;           // 20, 25, 30 …
+        return { cls: g + ' tk-wr-late', fire: 'wr' + n, sound: 'alarm', secs: 3 + (n - 20) / 5, due: start + n * 60000, label: 'Waiting room ' + n + ' min late' };
+      }
+      if (late >= 15) return { cls: g + ' tk-wr-late', fire: 'wr15', sound: 'alarm', secs: 2, due: start + 900000, label: 'Waiting room 15 min late' };
+      if (late >= 10) return { cls: g + ' tk-wr-late', fire: 'wr10', sound: 'alarm', secs: 2, due: start + 600000, label: 'Waiting room 10 min late' };
+      if (late >= 0) return { cls: g + ' tk-wr-due', fire: 'wr0', sound: 'buzz', secs: 1, due: start, label: 'Waiting room exam time' };
+      if (late >= -5) return { cls: g + ' tk-wr-soon' };
     }
     return { cls: g };
   }
@@ -2271,19 +2391,18 @@
         if (!ws.tkFired[k]) {
           ws.tkFired[k] = Date.now(); saveWs();
           // Sound only an alarm that just came due, not one long past when the page was opened.
-          if (now - st.due < 60000) { tkSound(st.fire, r.b.id); ws.tkPend[r.b.id] = st.fire; saveWs(); }
-          logEvent('tracker', { wr0: 'Waiting room: exam time alarm', wr10: 'Waiting room: 10 min late alarm',
-            obs3: 'Observation 3 min buzzer', obs5: 'Observation 5 min alarm' }[st.fire], tkWho(r));
+          if (now - st.due < 60000) { tkSound(st.sound, r.b.id, st.secs); ws.tkPend[r.b.id] = st.label; saveWs(); }
+          logEvent('tracker', st.label + ' alarm (' + (tkOverlord() ? 1 : st.secs) + ' s)', tkWho(r));
         }
       }
-      if (st.crit && !ws.tkFired[r.key + '|obs10']) {
-        ws.tkFired[r.key + '|obs10'] = Date.now(); saveWs();
-        logEvent('tracker', 'Observation 10 min alarm', tkWho(r));
+      if (st.crit && !ws.tkFired[r.key + '|obs15']) {
+        ws.tkFired[r.key + '|obs15'] = Date.now(); saveWs();
+        logEvent('tracker', 'Observation 15 min siren', tkWho(r));
       }
     });
     $('vp-track').classList.toggle('tk-pane-flash', paneFlash && shown);
-    // The 10-minute alarm repeats until every one is acknowledged. Everyone hears this one.
-    if (crits.length && Date.now() >= tkNextLoud) { tkSound('obs10', crits[0].b.id); tkNextLoud = Date.now() + (tkOverlord() ? 4000 : 2600); }
+    // The 15-minute siren repeats until every one is acknowledged. Everyone in the layout hears this one.
+    if (crits.length && Date.now() >= tkNextLoud) { tkSound('siren', crits[0].b.id); tkNextLoud = Date.now() + (tkOverlord() ? 4000 : 2600); }
     if (!crits.length && tkPlaying.loud) tkHush();
     tkBanner(crits);
   }
@@ -2303,7 +2422,7 @@
   }
   function tkAck(key) {
     var r = tkRows.filter(function (x) { return x.key === key; })[0]; if (!r) return;
-    var crit = tkState(r, nowMs()).crit, what = crit ? 'Observation 10 min' : ({ wr0: 'Waiting room exam time', wr10: 'Waiting room 10 min late', obs5: 'Observation 5 min' }[ws.tkPend[r.b.id]] || '');
+    var crit = tkState(r, nowMs()).crit, what = crit ? 'Observation 15 min' : (ws.tkPend[r.b.id] || '');
     if (crit) { ws.tkAck[key] = nowMs(); tkNextLoud = 0; }
     delete ws.tkPend[r.b.id]; saveWs();
     // Stop the sound now instead of letting it run out.
@@ -2331,35 +2450,36 @@
   function tkHush() {
     Object.keys(tkPlaying).forEach(function (id) { try { tkPlaying[id].stop(); } catch (e) {} delete tkPlaying[id]; });
   }
-  function tkSound(kind, id) {
+  /** kind: buzz (low), alarm (two tones), siren (loud sweep). secs: how long. */
+  function tkSound(kind, id, secs) {
     if (!tkOn()) return;
-    // Sound Off mutes everything but the 10-minute Observation alarm: only Acknowledge pauses that.
+    // Sound Off mutes everything but the 15-minute Observation siren: only Acknowledge pauses that.
     // An Overlord's Silence All mutes everything, so only the flashing is left.
-    if (settings.tkMute && (kind !== 'obs10' || tkOverlord())) return;
+    if (settings.tkMute && (kind !== 'siren' || tkOverlord())) return;
     if (!tkAudio || tkAudio.state !== 'running') { $('vp-tk-unlock').hidden = false; $('vp-tk-unlock2').hidden = false; return; }
     var a = tkAudio, t0 = a.currentTime, g = a.createGain(), o = a.createOscillator();
-    var secs = { wr0: 2, wr10: 3, obs3: 2, obs5: 5, obs10: 2.4 }[kind] || 2;
+    secs = kind === 'siren' ? 2.4 : (secs || 1);
     if (tkOverlord()) secs = 1;   // an Overlord only needs a 1-second alarm
     g.gain.value = 0.0001; g.connect(a.destination); o.connect(g);
-    if (kind === 'obs3' || kind === 'wr0') {     // low buzz: waiting room at exam time (owner, 2026-12-10)
+    if (kind === 'buzz') {                       // low buzz
       o.type = 'square'; o.frequency.value = 160; g.gain.setValueAtTime(0.25, t0);
-    } else if (kind === 'obs10') {               // loud: harsh siren sweep
+    } else if (kind === 'siren') {               // loud: harsh siren sweep
       o.type = 'sawtooth';
       for (var j = 0; j < 4; j++) { o.frequency.setValueAtTime(600, t0 + j * 0.6); o.frequency.linearRampToValueAtTime(1400, t0 + j * 0.6 + 0.55); }
       g.gain.setValueAtTime(0.9, t0);
     } else {                                     // alarm: two tones, back and forth
-      o.type = kind === 'obs5' ? 'triangle' : 'sine';
-      for (var i = 0; i < secs * 4; i++) { o.frequency.setValueAtTime(i % 2 ? 660 : 990, t0 + i * 0.25); g.gain.setValueAtTime(kind === 'obs5' ? 0.5 : (i % 2 ? 0.25 : 0.35), t0 + i * 0.25); }
+      o.type = 'triangle';
+      for (var i = 0; i < Math.ceil(secs * 4); i++) { o.frequency.setValueAtTime(i % 2 ? 660 : 990, t0 + i * 0.25); g.gain.setValueAtTime(i % 2 ? 0.35 : 0.5, t0 + i * 0.25); }
     }
     g.gain.setValueAtTime(0.0001, t0 + secs);
     o.start(t0); o.stop(t0 + secs + 0.05);
-    var slot = kind === 'obs10' ? 'loud' : id;
+    var slot = kind === 'siren' ? 'loud' : id;
     if (slot) { tkPlaying[slot] = o; o.onended = function () { if (tkPlaying[slot] === o) delete tkPlaying[slot]; }; }
   }
   function tkSoundLabel() {
     setToggle($('vp-tk-sound'), !settings.tkMute);
     $('vp-tk-sound').textContent = settings.tkMute ? (tkOverlord() ? 'All Silenced' : 'Sound Off') : (tkOverlord() ? 'Silence All' : 'Sound On');
-    $('vp-tk-sound').title = tkOverlord() ? 'Silence every alarm; only the flashing is left' : 'Mute the alarms except the 10-minute Observation alarm';
+    $('vp-tk-sound').title = tkOverlord() ? 'Silence every alarm; only the flashing is left' : 'Mute the alarms except the 15-minute Observation siren';
   }
   if (HAS_TRACK) {
   tkSoundLabel();
@@ -2367,7 +2487,7 @@
     settings.tkMute = !settings.tkMute; saveSettings(['tkMute']);
     tkSoundLabel();
     if (settings.tkMute) tkHush();
-    else { tkUnlock(); tkSound('wr0'); }   // a sample, so they know it works
+    else { tkUnlock(); tkSound('buzz', null, 1); }   // a sample, so they know it works
   });
   $('vp-tk-list').addEventListener('click', function (e) {
     if (e.target.closest('[data-tk-ack]')) return;
@@ -2378,8 +2498,184 @@
   $('vp-tk-list').addEventListener('keydown', function (e) { if (e.key === 'Enter' && e.target.matches('[data-tk]')) e.target.click(); });
   }
 
+  /* ================================================ Room Status Bar */
+  // WR and R0-R10 for the session in My Session. Off: a plain square. On: lit.
+  // With a task (Observation, Setup, Tech Support, Testing) it grows to "R2 - Observation"
+  // and, while empty (available), is lit solid. With an applicant in it the name is
+  // added and it flashes slowly. A room with no task is always off (WR excepted). A Team Lead and up taps a room to turn it on or off and
+  // sets its task from ▾ (Overlord only, owner 2026-12-11). Where applicants are
+  // comes from Setup's Room and from VEs loading or timing them in their room (RM2 = R2).
+  var ROOM_IDS = ['WR', 'R0', 'R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R8', 'R9', 'R10'];
+  var ROOM_TASK_CLASS = { 'Observation': 'obs', 'Setup': 'setup', 'Tech Support': 'ts', 'Testing': 'test' };
+  var rooms = ROOM_IDS.map(function (id) { return { room: id, on: id === 'WR', task: '' }; }), roomsFor = '';
+  /** Applicants in each room now: on the day shown, not Done, not Departed. */
+  function roomOccupants() {
+    var occ = {};
+    bookings.forEach(function (b) {
+      if (b.date !== el.date.value || b.status === 'Done' || b.status === 'Pending' || !b.where || !b.where.room) return;
+      (occ[b.where.room] = occ[b.where.room] || []).push(b);
+    });
+    return occ;
+  }
+  function renderRooms() {
+    var bar = $('vp-rooms'); if (!bar || !me) return;
+    // Only an Overlord sets the indicators (owner, 2026-12-11); everyone else just sees them.
+    var occ = roomOccupants(), lead = me.role === 'Overlord';
+    bar.classList.toggle('is-lead', lead);
+    bar.innerHTML = rooms.map(function (r) {
+      // A room with no task is always off (WR excepted: it follows the Zoom). An applicant in it lights it.
+      var people = occ[r.room] || [], on = (r.room === 'WR' ? r.on : r.on && !!r.task) || people.length > 0;
+      var names = people.map(function (b) { var s = suLatest(b); return (s && suName(s.data)) || b.name; });
+      var kind = ROOM_TASK_CLASS[r.task] || '';
+      var cls = 'vp-room' + (on ? ' is-on' : ' is-off') + (r.room === 'WR' ? ' vp-room--wr' : '') + (kind ? ' vp-room--' + kind : '') +
+        (on && (r.task || people.length) ? ' is-big' : '') +
+        // Solid while available; flashing only while an applicant is in it (owner, 2026-12-11).
+        (people.length ? ' is-occupied' : (r.task && on ? ' is-available' : '')) +
+        // READY: rapid yellow flash while marked READY, Testing or Tech Support, and empty.
+        (roomReady(r, people) ? ' is-ready' : '');
+      var label = r.room + (r.task && on ? ' - ' + r.task : '');   // off: just the room
+      var title = label + (on ? '' : ' (off)') + (people.length ? ': ' + names.join(', ') : r.task ? ' (available)' : '') +
+        (roomReady(r, people) ? ', READY (' + (r.readyBy || '') + ')' : '') +
+        (lead ? '. Tap to turn ' + (on ? 'off' : 'on') + '; ▾ for its task.' : '');
+      return '<div class="' + cls + '" title="' + esc(title) + '">' +
+        '<button type="button" class="vp-room__main" data-room="' + r.room + '"' + (lead ? '' : ' tabindex="-1"') + ' aria-pressed="' + on + '">' +
+          '<span class="vp-room__id">' + esc(label) + '</span>' +
+          (people.length ? '<span class="vp-room__who">' + esc(names.join(', ')) + '</span>' : '') +
+        '</button>' +
+        (lead ? '<button type="button" class="vp-room__more" data-room-menu="' + r.room + '" aria-label="' + r.room + ' task" aria-haspopup="menu">▾</button>' : '') +
+        '</div>';
+    }).join('');
+    // Names get two lines; a room whose names still do not fit gets a third.
+    qsa('#vp-rooms .vp-room__who').forEach(function (n) { if (n.scrollHeight > n.clientHeight + 1) n.classList.add('is-3'); });
+    renderReady(occ);
+  }
+  var READY_TASKS = ['Testing', 'Tech Support'];
+  function roomReady(r, people) { return !!(r.ready && r.on && READY_TASKS.indexOf(r.task) >= 0 && !(people || []).length); }
+  /** My Session's READY button, and READY beside the room in Setup's Room list. */
+  function renderReady(occ) {
+    occ = occ || roomOccupants();
+    var btn = $('vp-ready'); if (!btn || !rooms) return;
+    var mine = /^RM\d{1,2}$/.test(el.myRoom.value) ? 'R' + el.myRoom.value.slice(2) : '';
+    var r = rooms.filter(function (x) { return x.room === mine; })[0];
+    var ready = !!(r && roomReady(r, occ[mine]));
+    var can = !!(r && checkedIn() && r.on && READY_TASKS.indexOf(r.task) >= 0 && !(occ[mine] || []).length);
+    btn.textContent = ready ? 'READY ' + mine + ' ✓' : 'READY ' + (mine || '');
+    setToggle(btn, ready);
+    btn.disabled = !ready && !can;
+    btn.classList.toggle('is-ready', ready);
+    btn.title = ready ? mine + ' is READY for an applicant. Press to turn READY off.'
+      : !checkedIn() ? 'Check in to your room first.'
+      : !r || !r.on || READY_TASKS.indexOf(r.task) < 0 ? mine + ' must be set to Testing or Tech Support (by an Overlord) before it can be READY.'
+      : (occ[mine] || []).length ? mine + ' has an applicant in it.' : 'Mark ' + mine + ' READY for an applicant.';
+    qsa('#vp-su-aroom option').forEach(function (o) {
+      var rr = rooms.filter(function (x) { return x.room === o.value; })[0];
+      o.textContent = o.value ? o.value + (rr && roomReady(rr, occ[o.value]) ? ' · READY' : '') : 'Select';
+    });
+  }
+  function setReady(room, ready) {
+    var r = rooms.filter(function (x) { return x.room === room; })[0]; if (!r) return;
+    var before = r.ready; r.ready = ready; r.readyBy = ready ? me.call : ''; renderRooms();
+    call('rooms.ready', { date: el.date.value, slot: el.slot.value, room: room, ready: ready }).then(function (res) {
+      if (res.rooms) { rooms = res.rooms; renderRooms(); }
+      say($('vp-checkin-status'), ready ? '✓ ' + room + ' is READY' : room + ' READY off', ready ? 'ok' : '');
+    }).catch(function (err) { r.ready = before; renderRooms(); say($('vp-checkin-status'), err.message, 'error'); });
+  }
+  if ($('vp-ready')) $('vp-ready').addEventListener('click', function () {
+    var mine = 'R' + el.myRoom.value.slice(2), r = rooms.filter(function (x) { return x.room === mine; })[0];
+    setReady(mine, !(r && roomReady(r, roomOccupants()[mine])));
+  });
+  function roomSet(room, change) {
+    var r = rooms.filter(function (x) { return x.room === room; })[0]; if (!r) return;
+    var before = Object.assign({}, r);
+    Object.assign(r, change); renderRooms();   // show it at once
+    call('rooms.set', Object.assign({ date: el.date.value, slot: el.slot.value, room: room }, change)).then(function (res) {
+      if (res.rooms) { rooms = res.rooms; renderRooms(); }
+    }).catch(function (err) { Object.assign(r, before); renderRooms(); say($('vp-checkin-status'), err.message, 'error'); });
+  }
+  if ($('vp-rooms')) $('vp-rooms').addEventListener('click', function (e) {
+    var menuBtn = e.target.closest('[data-room-menu]');
+    if (menuBtn) { roomMenu(menuBtn); return; }
+    var b = e.target.closest('[data-room]'); if (!b || me.role !== 'Overlord') return;
+    $('vp-rooms-menu').hidden = true;
+    var room = b.getAttribute('data-room'), r = rooms.filter(function (x) { return x.room === room; })[0];
+    var occupied = (roomOccupants()[room] || []).length;
+    // No task, no light: tapping a room without a task opens its task list instead.
+    if (room !== 'WR' && !r.task) { roomMenu(b.parentNode.querySelector('[data-room-menu]')); return; }
+    if (occupied && r.on) { say($('vp-checkin-status'), room + ' has an applicant in it. Move them first, from ▾ or Setup.', 'error'); return; }
+    roomSet(room, { on: !r.on });
+  });
+  function roomMenu(btn) {
+    var room = btn.getAttribute('data-room-menu'), r = rooms.filter(function (x) { return x.room === room; })[0], m = $('vp-rooms-menu');
+    var admin = me.role === 'Overlord', people = roomOccupants()[room] || [];
+    var opt = function (task, label, ok) {
+      return '<button type="button" role="menuitemradio" aria-checked="' + (r.task === task) + '" data-room-task="' + esc(task) + '"' + (ok ? '' : ' disabled title="Only an Overlord sets the indicators"') + '>' +
+        (r.task === task ? '✓ ' : '') + label + '</button>';
+    };
+    m.innerHTML = '<p class="vp-rooms-menu__h">' + room + '</p>' +
+      opt('', 'No task', r.task !== 'Observation' || admin) + opt('Observation', 'Observation', admin) + opt('Setup', 'Setup', true) +
+      opt('Tech Support', 'Tech Support', true) + opt('Testing', 'Testing', true) +
+      (r.ready ? '<button type="button" role="menuitem" data-room-unready>Turn off READY</button>' : '') +
+      people.map(function (b) {
+        var s = suLatest(b), nm = (s && suName(s.data)) || b.name;
+        return '<button type="button" role="menuitem" data-room-out="' + esc(b.id) + '">Take ' + esc(nm) + ' out of ' + room + '</button>';
+      }).join('');
+    m.setAttribute('data-for', room);
+    var rect = btn.getBoundingClientRect();
+    m.style.left = Math.min(rect.left + window.scrollX, window.scrollX + document.documentElement.clientWidth - 230) + 'px';
+    m.style.top = (rect.bottom + window.scrollY + 4) + 'px';
+    m.hidden = false;
+    var first = m.querySelector('button:not([disabled])'); if (first) first.focus();
+  }
+  if ($('vp-rooms-menu')) $('vp-rooms-menu').addEventListener('click', function (e) {
+    var m = $('vp-rooms-menu'), room = m.getAttribute('data-for');
+    var t = e.target.closest('[data-room-task]');
+    if (t && !t.disabled) {
+      var task = t.getAttribute('data-room-task');
+      roomSet(room, room === 'WR' ? { task: task } : { task: task, on: !!task });   // No task = off
+      m.hidden = true; return;
+    }
+    if (e.target.closest('[data-room-unready]')) { setReady(room, false); m.hidden = true; return; }
+    var o = e.target.closest('[data-room-out]');
+    if (o) {
+      var b = bookings.filter(function (x) { return x.id === o.getAttribute('data-room-out'); })[0]; m.hidden = true; if (!b) return;
+      b.where = { room: '', at: new Date().toISOString() }; renderRooms();
+      call('rooms.move', { date: b.date, slot: b.session, bookingId: b.id, applicant: b.name, room: '' }).then(loadSchedule)
+        .catch(function (err) { say($('vp-checkin-status'), err.message, 'error'); loadSchedule(); });
+    }
+  });
+  document.addEventListener('click', function (e) {
+    if ($('vp-rooms-menu') && !$('vp-rooms-menu').hidden && !e.target.closest('#vp-rooms-menu') && !e.target.closest('#vp-rooms')) $('vp-rooms-menu').hidden = true;
+  });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && $('vp-rooms-menu')) $('vp-rooms-menu').hidden = true; });
+
+  /**
+   * The session a result is filed and posted under: the applicant's own, from their booked
+   * time, so the bot's post matches Session Applicants (owner, 2026-12-11). A walk-in has
+   * no booking and takes the Session in My Session. The Apps Script decides the same way.
+   */
+  function resultSlot() { return ws.scheduled ? sessionFor(new Date(ws.scheduled)) : el.slot.value; }
+  /** Under Save + Copy: which Telegram circle the result goes to. */
+  function renderPostTo() {
+    var n = $('vp-postto'); if (!n) return;
+    var slot = resultSlot();
+    n.innerHTML = 'Result posts to <strong>' + esc(slot) + ' · ' + esc(resultCircle(slot)) + '</strong>';
+  }
+  renderPostTo();
+
   if (HAS_SETUP) {
   $('vp-su-clear').addEventListener('click', suClose);
+  // The full name, ready to paste into ExamTools or a message.
+  if ($('vp-su-copy')) $('vp-su-copy').addEventListener('click', function () {
+    var name = $('vp-su-name').textContent.trim(), btn = $('vp-su-copy');
+    var done = function () { btn.textContent = 'Copied'; setTimeout(function () { btn.textContent = 'Copy'; }, 1500); };
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(name).then(done, function () { selectName(); });
+    else selectName();
+    function selectName() {
+      var r = document.createRange(); r.selectNodeContents($('vp-su-name'));
+      var sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+      try { document.execCommand('copy'); done(); } catch (e) {}
+    }
+  });
   $('vp-su-form').addEventListener('input', function (e) {
     suDirty = true;
     if (e.target.id === 'vp-su-handiham') return;
@@ -2387,7 +2683,12 @@
   });
   $('vp-su-sq').addEventListener('change', function () { $('vp-su-sqother').hidden = $('vp-su-sq').value !== 'OTHER'; if (!$('vp-su-sqother').hidden) $('vp-su-sqother').focus(); });
   $('vp-su-vec').addEventListener('change', function () { $('vp-su-vecother').hidden = $('vp-su-vec').value !== 'Other'; });
-  // WR means Waiting: choosing WR sets There for to Waiting; leaving WR clears it.
+  if ($('vp-su-trouble')) $('vp-su-trouble').addEventListener('change', function () {
+    var on = !!$('vp-su-trouble').value;
+    $('vp-su-troublenote').disabled = !on;
+    if (on) $('vp-su-troublenote').focus(); else $('vp-su-troublenote').value = '';
+  });
+  // WR means Waiting: choosing WR sets Mode to Waiting; leaving WR clears it.
   $('vp-su-aroom').addEventListener('change', function () {
     if ($('vp-su-aroom').value === 'WR') $('vp-su-aphase').value = 'Waiting';
     else if ($('vp-su-aphase').value === 'Waiting') $('vp-su-aphase').value = '';
@@ -2428,7 +2729,7 @@
   $('vp-sched-hide').addEventListener('change', renderSchedule);
   $('vp-sched-refresh').addEventListener('click', loadSchedule);
   el.date.addEventListener('change', function () { jumpPending = true; loadSchedule(); });
-  el.slot.addEventListener('change', function () { jumpPending = true; renderSchedule(); renderInfo(); });
+  el.slot.addEventListener('change', function () { jumpPending = true; renderSchedule(); renderInfo(); renderPostTo(); loadSchedule(); });
   // Every 15 seconds, so a stopwatch another VE starts or pauses shows up quickly.
   // In the Main Room layout the list stays fresh on every tab, so the tracker's alarms reach them anywhere.
   setInterval(function () {
@@ -2775,6 +3076,21 @@
 
   function runningSec(r) { return (Date.now() - new Date(r.started).getTime()) / 1000; }
   /** A shared stopwatch: seconds banked plus the stretch running since "since". */
+  /** T-minus to the exam time: T-05:12, T-1:05:12, T-2d 03:10; after it, T+04:00. */
+  function tMinus(start) {
+    var d = Math.round((start - nowMs()) / 1000), sign = d >= 0 ? 'T-' : 'T+';
+    d = Math.abs(d);
+    var days = Math.floor(d / 86400), h = Math.floor(d % 86400 / 3600), m = Math.floor(d % 3600 / 60), sec = d % 60;
+    var p2 = function (n) { return (n < 10 ? '0' : '') + n; };
+    if (days) return sign + days + 'd ' + p2(h) + ':' + p2(m);
+    return sign + (h ? h + ':' + p2(m) : p2(m)) + ':' + p2(sec);
+  }
+  function tickTMinus() {
+    qsa('.vp-tminus').forEach(function (n) {
+      var t = tMinus(+n.getAttribute('data-start'));
+      if (n.textContent !== t) { n.textContent = t; n.classList.toggle('is-past', t.charAt(1) === '+'); }
+    });
+  }
   function liveSec(run) { return (run.acc || 0) + (run.since ? Math.max(0, nowMs() - run.since) / 1000 : 0); }
   /** Every live stopwatch on screen ticks with the clocks, without redrawing the lists. */
   function tickLive() {
@@ -3058,7 +3374,7 @@
     prot = prot || []; pend = pend || [];
     if (!et) {
       box.hidden = false;
-      box.innerHTML = '<p class="dash-hint">' + (boardSession() === 'SP' ? 'Specials have no MAIN ExamTools session to compare with.'
+      box.innerHTML = '<p class="dash-hint">' + (boardSession() === 'XS' ? 'Specials have no MAIN ExamTools session to compare with.'
         : 'No ExamTools reading for this session yet. The bot reads today\'s MAIN sessions every 5 minutes.') + '</p>';
       return;
     }

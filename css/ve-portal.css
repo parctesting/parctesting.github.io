@@ -708,3 +708,92 @@ tr.is-setup > td:first-child { box-shadow: inset 4px 0 0 var(--au-orange), inset
 /* Every 5 minutes held in Observation: the whole tracker flashes yellow for 2 seconds. */
 .vp-tk.tk-pane-flash { animation: tk-pane .4s steps(1, end) infinite; }
 @keyframes tk-pane { 0% { background: #FFE14D; } 50% { background: var(--surface); } }
+/* Trouble applicants */
+.vp-su-chip--trouble { background: #3B2A5C; border-color: #3B2A5C; color: #fff; }
+.vp-su__trouble { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-1); }
+.vp-su-alert__trouble { margin-top: var(--sp-1) !important; font-weight: 800; color: #3B2A5C; }
+:root[data-theme="dark"] .vp-su-alert__trouble { color: #CDB8F0; }
+.vp-tk__mode { font-weight: 700; letter-spacing: .03em; }
+.vp-tk__trouble { cursor: help; }
+/* Setup: name with Copy; Setup Status under the status settings */
+.vp-su__namerow { display: flex; align-items: flex-start; gap: var(--sp-2); }
+.vp-su__namerow .vp-su__name { flex: 1; user-select: all; cursor: text; }
+.dash .vp-su__copy { flex: none; min-height: 2rem; padding: 0 var(--sp-2); font-weight: 700; }
+.vp-su__code .vp-seg { margin-top: 2px; }
+.vp-seg--stack { flex-wrap: wrap; }
+/* Room, Mode and Issues side by side */
+.vp-su__grid--status { grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr) minmax(0, 1.2fr); }
+@media (max-width: 30rem) { .vp-su__grid--status { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
+.vp-su__grid--status { gap: var(--sp-1); grid-template-columns: minmax(4.6rem, .8fr) minmax(0, 1.1fr) minmax(0, 1.1fr); }
+.dash .vp-su__grid--status .dash-select { padding-left: .45rem; padding-right: 1.5rem; font-size: var(--step--1); background-position: right .35rem center; }
+
+/* ======================= Room Status Bar =================================== */
+/* Wraps onto more rows when crowded, so every room shows all of its information. */
+.vp-rooms { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px; margin: 0 0 var(--sp-3); padding: 4px;
+  border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); }
+.vp-rooms:empty { display: none; }
+.vp-room { position: relative; flex: 1 1 3.4rem; display: flex; align-items: stretch; min-width: 3.4rem; max-width: 6rem; border-radius: 4px;
+  border: 1px dashed var(--line-2); color: var(--ink-2); background: transparent; }
+.vp-room.is-big { flex: 3 1 8rem; min-width: 7rem; max-width: none; }
+.dash .vp-room__main { flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: center; min-height: 2.2rem; padding: 2px 6px;
+  border: 0; background: transparent; color: inherit; font: inherit; line-height: 1.15; cursor: default; text-align: center; }
+.dash .vp-room__main { min-width: 0; border-radius: 0; box-shadow: none; }
+.dash .vp-room__main:hover, .dash .vp-room__more:hover { background: rgba(0,0,0,.06); color: inherit; }
+.dash .vp-rooms.is-lead .vp-room__main { cursor: pointer; }
+.vp-room__main:focus-visible, .vp-room__more:focus-visible { outline: 3px solid var(--focus); outline-offset: 1px; }
+.vp-room__id { font-family: var(--font-mono); font-size: var(--step--1); font-weight: 800; }
+/* Names: two lines, three when they still do not fit, then cut with … */
+.vp-room__who { font-size: .78rem; font-weight: 700; max-width: 100%; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2; line-clamp: 2; overflow-wrap: anywhere; }
+.vp-room__who.is-3 { -webkit-line-clamp: 3; line-clamp: 3; }
+.dash .vp-room__more { flex: none; width: 1.4rem; min-height: 0; border-radius: 0; border: 0; border-left: 1px solid rgba(0,0,0,.15); background: transparent; color: inherit; cursor: pointer; font-size: .8rem; padding: 0; }
+.dash .vp-room__main[aria-pressed], .dash .vp-room__main[aria-pressed="true"] { background: transparent; border: 0; color: inherit; padding: 2px 6px; min-height: 2.2rem; }
+/* Lit. No white (owner): plain on is slate; WR red; Observation green; Setup gold;
+   Tech Support lavender; Testing blue. */
+.vp-room.is-on { --rm-bg: #CFD8DC; --rm-hi: #90A4AE; --rm-line: #37474F; --rm-ink: #102027;
+  border: 2px solid var(--rm-line); background: var(--rm-bg); color: var(--rm-ink); box-shadow: 0 0 7px var(--rm-hi); }
+.vp-room--wr.is-on { --rm-bg: #FFC9C9; --rm-hi: #F06262; --rm-line: #B3001B; --rm-ink: #4A0010; }
+.vp-room--obs.is-on { --rm-bg: #C9F0CF; --rm-hi: #4CC46A; --rm-line: #1E7B31; --rm-ink: #0B3D14; }
+.vp-room--setup.is-on { --rm-bg: #FFE58A; --rm-hi: #F2B800; --rm-line: #A57F00; --rm-ink: #3A2C00; }
+.vp-room--ts.is-on { --rm-bg: #E4D7F5; --rm-hi: #A27BE0; --rm-line: #6B47A8; --rm-ink: #2B0F4C; }
+.vp-room--test.is-on { --rm-bg: #C7DDFF; --rm-hi: #5B9BFF; --rm-line: #1F5FBF; --rm-ink: #06204A; }
+/* Available (a task, nobody in it): lit solid. */
+/* Occupied: a slow flash between the room's color and its strong color. Only occupied rooms flash.
+   Not slowed for reduced motion: it is a signal. */
+.vp-room.is-occupied { animation: room-occ 2s steps(1, end) infinite; }
+@keyframes room-occ { 0% { background: var(--rm-bg); color: var(--rm-ink); } 50% { background: var(--rm-hi); color: #000; } }
+
+/* Task menu */
+.vp-rooms-menu { position: absolute; z-index: 60; width: 220px; padding: 4px; border: 1px solid var(--line-2); border-radius: var(--radius-sm);
+  background: var(--surface); box-shadow: 0 6px 24px rgba(0,0,0,.25); display: grid; gap: 2px; }
+.vp-rooms-menu[hidden] { display: none; }
+.vp-rooms-menu__h { margin: 2px 6px; font-weight: 800; font-family: var(--font-mono); }
+.vp-rooms-menu button { text-align: left; padding: 6px 8px; border: 0; border-radius: 4px; background: transparent; color: var(--ink); font: inherit; cursor: pointer; }
+.vp-rooms-menu button:hover:not([disabled]), .vp-rooms-menu button:focus-visible { background: var(--surface-2, #eee); }
+.vp-rooms-menu button[disabled] { color: var(--ink-2); cursor: not-allowed; }
+/* Where the result posts */
+.vp-postto { margin: var(--sp-1) 0 0; font-size: var(--step--1); color: var(--ink-2); }
+.dash .vp-room__main[aria-pressed], .dash .vp-room__main[aria-pressed="true"] { background: transparent; border: 0; color: inherit; padding: 0 6px; min-height: 2.2rem; }
+/* Session Applicants: exam time in bold, a T-minus countdown under it */
+.vp-time { font-weight: 800; }
+.vp-tminus { display: block; margin-top: 1px; padding: 0 .35em; font-size: .78rem; font-weight: 400; color: var(--ink-2); white-space: nowrap; }
+.vp-tminus.is-past { color: var(--parc-red); }
+/* READY: rapid flash, bright yellow against the room's own color, until an applicant goes in. */
+.vp-room.is-ready { animation: room-ready .5s steps(1, end) infinite; }
+@keyframes room-ready { 0% { background: #FFF200; color: #000; border-color: #B8A800; } 50% { background: var(--rm-bg); color: var(--rm-ink); border-color: var(--rm-line); } }
+.dash .vp-ready { font-weight: 800; letter-spacing: .04em; }
+.dash .vp-ready.is-ready, .dash .vp-ready[aria-pressed="true"] { background: #FFF200; border-color: #B8A800; color: #000; }
+/* READY button in color: amber when it can be pressed, flashing yellow while READY, grey when it cannot. */
+.dash .vp-ready { background: #FFE58A; border: 2px solid #B8A800; color: #3A2C00; }
+.dash .vp-ready:hover:not(:disabled) { background: #FFD43B; border-color: #8C7F00; color: #000; }
+.dash .vp-ready.is-ready, .dash .vp-ready[aria-pressed="true"] { animation: ready-btn .5s steps(1, end) infinite; border-color: #8C7F00; color: #000; }
+@keyframes ready-btn { 0% { background: #FFF200; } 50% { background: #FFB800; } }
+.dash .vp-ready:disabled { background: var(--surface-2, #ECEFF1); border: 2px dashed var(--line-2); color: var(--ink-2); opacity: 1; }
+
+/* The applicant's session code (GM, MB, TW, SS, LN, WN, VC, XS), carried with the
+   applicant on Session Applicants, the Applicant Tracker and the Setup chips. */
+/* Filled, so it does not read as one more exam badge (KT, AG, AE) beside it. */
+.vp-sess { display: inline-block; padding: 0 .35em; border: 1px solid var(--ink); border-radius: var(--radius-sm);
+  font-family: var(--font-mono); font-size: .78rem; font-weight: 700; line-height: 1.45; color: var(--surface);
+  background: var(--ink); white-space: nowrap; vertical-align: baseline; }
+.vp-tk__row .vp-sess { margin-inline-end: .35em; }
