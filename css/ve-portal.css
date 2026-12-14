@@ -332,7 +332,7 @@
 .vp-age, .vp-score { text-align: center; font-family: var(--font-mono); font-weight: 700; }
 .vp-now .vp-sq__other { width: 100%; margin-top: var(--sp-2); }
 .vp-now__actions { flex-wrap: nowrap; }
-.vp-now__actions #dash-save { flex: 1 1 auto; }
+.vp-now__actions #dash-send { flex: 1 1 auto; }   /* SEND takes the room; Save + Copy stays small */
 .dash .vp-now .dash-row .btn { padding-left: var(--sp-3); padding-right: var(--sp-3); }
 .vp-now .dash-row--fill { margin-top: 0; }
 
@@ -790,7 +790,7 @@ tr.is-setup > td:first-child { box-shadow: inset 4px 0 0 var(--au-orange), inset
 @keyframes ready-btn { 0% { background: #FFF200; } 50% { background: #FFB800; } }
 .dash .vp-ready:disabled { background: var(--surface-2, #ECEFF1); border: 2px dashed var(--line-2); color: var(--ink-2); opacity: 1; }
 
-/* The applicant's session code (GM, MB, TW, SS, LN, WN, VC, XS), carried with the
+/* The applicant's session code (GM, MB, TW, SS, LN, WN, VC, XP), carried with the
    applicant on Session Applicants, the Applicant Tracker and the Setup chips. */
 /* Filled, so it does not read as one more exam badge (KT, AG, AE) beside it. */
 .vp-sess { display: inline-block; padding: 0 .35em; border: 1px solid var(--ink); border-radius: var(--radius-sm);
@@ -818,3 +818,177 @@ tr.is-setup > td:first-child { box-shadow: inset 4px 0 0 var(--au-orange), inset
 .vp-sa-alert .btn { background: #fff; color: #000; border-color: #000; font-weight: 800; }
 @keyframes sa-flash { 0% { background: #C8102E; } 50% { background: #7A0019; } }
 .dash .vp-room__unready { font-weight: 800; color: #B3001B; }
+
+/* ---- 2026-12-12/13 ---------------------------------------------------- */
+.vp-role--adminplus { border-color: #7a1f5c; color: #fff; background: #7a1f5c; }
+
+/* Applicant status beside SQ and Age: solid red, steady (SQ Needed is the flashing one). */
+.vp-astag { display: inline-block; margin-left: .35em; padding: .05em .45em; border-radius: 3px;
+  background: #c62828; color: #fff; font-weight: 700; font-size: .78em; letter-spacing: .03em; white-space: nowrap; }
+.vp-col-x .vp-astag { display: block; width: max-content; margin: .2em 0 0; }
+
+/* Score with the applicant once the exam is done. */
+.vp-score-done { display: block; font-weight: 700; color: #1b5e20; font-size: .9em; }
+.vp-su-meta .vp-score-done, .vp-facts .vp-score-done { display: inline; }
+
+/* Setup pane: tighter Exam and Accommodation; smaller VEC and USA/INTL; smaller Issues comment. */
+.vp-su__set--tight { padding-top: .25rem; padding-bottom: .35rem; }
+.vp-su__grid--tight { gap: .35rem .6rem; }
+.vp-su__sqage { display: grid; grid-template-columns: minmax(0, 1fr) auto; margin: .25rem 0 .4rem; }
+.vp-su__exam { grid-template-columns: auto auto minmax(0, 1fr); align-items: end; }
+.vp-su__exam .vp-su__wide { grid-column: auto; }
+.vp-su__small, .vp-su__small select, .vp-su__small span { font-size: .78rem; }
+select.vp-su__small { padding-top: .2rem; padding-bottom: .2rem; min-height: 0; }
+.vp-su__exam .vp-seg label span { padding: .2rem .55rem; }
+.vp-su__acc { display: flex; flex-wrap: wrap; gap: .3rem .9rem; align-items: center; font-size: .88rem; }
+.vp-su__acc .dash-check { margin: 0; }
+.vp-su__acc .vp-su__handi, .vp-su__acc .vp-su__dev { display: inline-flex; gap: .35rem; align-items: center; }
+.vp-su__acc .vp-su__dev .dash-label { margin: 0; }
+.vp-su__acc select { padding-top: .2rem; padding-bottom: .2rem; font-size: .82rem; width: auto; min-height: 0; }
+#vp-su-troublenote { font-size: calc(1em - 2pt); }
+
+/* Session Applicants: name opens the VE manifest; header VEs button. */
+.vp-name--btn { background: none; border: 0; padding: 0; font: inherit; font-weight: 700; color: inherit; cursor: pointer;
+  text-decoration: underline dotted; text-underline-offset: 3px; text-align: left; }
+.vp-name--btn:hover, .vp-name--btn:focus-visible { color: var(--parc-red, #b71c1c); }
+.dash .vp-manif-btn { margin-left: .5rem; padding: .1rem .5rem; font-size: .75rem; min-height: 0; vertical-align: middle; }
+.vp-manifest { position: absolute; z-index: 60; min-width: 260px; max-width: min(460px, 94vw); background: #fff; color: #1a1a1a;
+  border: 1px solid #b0b7c3; border-radius: 6px; box-shadow: 0 8px 24px rgba(0,0,0,.18); padding: .5rem .65rem; font-size: .88rem; }
+.vp-manifest__h { margin: 0 0 .4rem; font-weight: 700; display: flex; gap: .4rem; align-items: center; }
+.vp-manifest__x { margin-left: auto; padding: 0 .4rem; min-height: 0; }
+.vp-manifest__t { width: 100%; border-collapse: collapse; }
+.vp-manifest__t th, .vp-manifest__t td { text-align: left; padding: .2rem .35rem; border-top: 1px solid #e3e6ea; vertical-align: top; }
+.vp-manifest__t th { font-size: .75rem; text-transform: uppercase; color: #555; border-top: 0; }
+
+/* Exam Details. */
+.vp-authorize { border-color: #2e7d32; color: #1b5e20; font-weight: 700; }
+textarea.vp-last { resize: none; min-height: 3.1em; line-height: 1.35; font-family: inherit; }
+#dash-sw-set { width: 7.5em; text-align: right; caret-color: transparent; }
+.vp-addve__slot { width: auto; min-width: 5.5em; }
+
+/* ---- 2026-12-13: NOT READY, Reserved, My Room, session clock, SEND / Next Test, PIN --------- */
+.vp-room--res.is-on { --rm-bg: #D7CCC8; --rm-hi: #A1887F; --rm-line: #5D4037; --rm-ink: #2B1A12; }
+/* NOT READY: maroon with the reason; it outranks READY and the occupied flash. */
+.vp-room.is-notready, .vp-room.is-notready.is-occupied { --rm-bg: #800020; --rm-line: #4A0013; --rm-ink: #fff;
+  animation: none; background: #800020; color: #fff; border-color: #4A0013; box-shadow: 0 0 8px #B3003A; }
+.vp-room__why { display: block; font-size: .72rem; font-weight: 800; line-height: 1.2; max-width: 14rem; overflow-wrap: anywhere; }
+.vp-room__rdy { display: block; font-size: .7rem; font-weight: 900; letter-spacing: .08em; }
+.vp-room.is-notready .vp-room__more { border-left-color: rgba(255,255,255,.35); }
+.dash .vp-notready { margin-left: .35rem; background: #F3D3DB; border: 2px solid #800020; color: #800020; font-weight: 800; letter-spacing: .04em; }
+.dash .vp-notready:hover:not(:disabled) { background: #E8B4C2; }
+.dash .vp-notready.is-notready, .dash .vp-notready[aria-pressed="true"] { background: #800020; color: #fff; }
+.dash .vp-notready:disabled { background: var(--surface-2, #ECEFF1); border: 2px dashed var(--line-2); color: var(--ink-2); opacity: 1; }
+.vp-field--btn { display: flex; align-items: flex-end; gap: .35rem; }
+
+/* Pop-up boxes: NOT READY reason, and the lock */
+.vp-modal, .vp-lock { position: fixed; inset: 0; z-index: 90; display: grid; place-items: center; background: rgba(10, 15, 25, .55); padding: 1rem; }
+.vp-modal[hidden], .vp-lock[hidden] { display: none; }
+.vp-modal__box, .vp-lock__box { width: min(30rem, 100%); background: var(--surface, #fff); color: var(--ink, #111); border-radius: 8px; padding: 1rem 1.1rem;
+  box-shadow: 0 12px 40px rgba(0,0,0,.35); }
+.vp-modal__box h2, .vp-lock__box h2 { margin: 0 0 .5rem; }
+.vp-nr__picks { display: flex; flex-wrap: wrap; gap: .35rem; margin: .4rem 0 .6rem; }
+.vp-lock { z-index: 95; background: rgba(10, 15, 25, .8); }
+.vp-lock__box { border-top: 6px solid #800020; }
+
+/* Session clock in the top bar */
+.vp-sess { display: inline-flex; flex-direction: column; align-items: flex-end; line-height: 1.2; padding: .15rem .55rem; border: 1px solid var(--line-2, #ccc);
+  border-radius: 6px; font-size: .8rem; }
+.vp-sess[hidden] { display: none; }
+.vp-sess__left { font-family: var(--font-mono); font-weight: 800; font-size: .95rem; }
+.vp-sess.is-low { border-color: #C62828; background: #FFEBEE; color: #8B0000; animation: sess-low 1s steps(1, end) infinite; }
+@keyframes sess-low { 50% { background: #FFCDD2; } }
+
+/* My Room */
+.vp-myroom { margin: var(--sp-2, .5rem) 0; border-top: 4px solid var(--au-blue-ink, #0b3d91); }
+.vp-myroom__head { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
+.vp-myroom__head h2 { margin: 0; display: flex; gap: .4rem; align-items: center; }
+.vp-myroom__rm { font-family: var(--font-mono); font-size: .95rem; }
+.vp-myroom__state { margin-left: auto; font-weight: 800; padding: .1rem .5rem; border-radius: 4px; }
+.vp-myroom__state.is-notready { background: #800020; color: #fff; }
+.vp-myroom__state.is-ready { background: #FFF200; color: #000; animation: ready-btn .5s steps(1, end) infinite; }
+.vp-myroom__cols { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 1rem; margin-top: .5rem; }
+@media (max-width: 760px) { .vp-myroom__cols { grid-template-columns: 1fr; } }
+.vp-myroom h3 { margin: 0 0 .35rem; font-size: .9rem; text-transform: uppercase; letter-spacing: .04em; color: var(--ink-2, #555); }
+.vp-myroom__app { padding: .45rem .55rem; border: 1px solid var(--line-2, #ccc); border-radius: 6px; margin-bottom: .45rem; }
+.vp-myroom__line { display: flex; flex-wrap: wrap; align-items: baseline; gap: .35rem .8rem; }
+.vp-myroom__name { font-size: 1.05rem; }
+.vp-myroom__notes { margin-top: .4rem; padding: .4rem .55rem; border: 2px solid #A57F00; background: #FFF8DC; border-radius: 4px; color: #3A2C00; }
+.vp-myroom__notes p { margin: .1rem 0 0; }
+.vp-myroom__nh { font-size: .72rem; font-weight: 800; text-transform: uppercase; letter-spacing: .05em; }
+.vp-myroom__ves { width: 100%; border-collapse: collapse; font-size: .88rem; }
+.vp-myroom__ves th, .vp-myroom__ves td { text-align: left; padding: .2rem .35rem; border-top: 1px solid var(--line-1, #e3e6ea); }
+.vp-myroom__ves th { border-top: 0; font-size: .72rem; text-transform: uppercase; color: var(--ink-2, #555); }
+.vp-myroom__ves tr.is-me td { font-weight: 700; }
+
+/* The PIN, large */
+.vp-pin { font-size: 1.6rem; font-weight: 900; letter-spacing: .06em; color: var(--ink, #111); background: #FFF3C4; border: 2px solid #A57F00; border-radius: 4px; padding: 0 .35em; }
+.vp-pin__l { font-size: .72rem; font-weight: 800; letter-spacing: .06em; color: var(--ink-2, #555); }
+.vp-now__pin { margin: .2rem 0 .35rem; display: flex; align-items: center; gap: .45rem; }
+.vp-now__pin .vp-pin { font-size: 2.2rem; }
+.vp-pin--row { display: inline-block; margin-top: .15rem; font-size: 1.35rem; }
+
+/* SEND is the main button; Save + Copy is small and plain; Next Test green or orange */
+.dash .vp-send { font-size: 1.15rem; font-weight: 900; letter-spacing: .08em; padding-left: 1.6rem; padding-right: 1.6rem; }
+.dash .vp-savecopy { min-height: 0; padding: .15rem .55rem; font-size: .78rem; background: #ECEFF1; border: 1px solid #B0BEC5; color: #546E7A; font-weight: 500; }
+.dash .vp-savecopy:hover { background: #E0E5E8; }
+.vp-nexttest { display: inline-flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.1; padding: .3rem .9rem;
+  border-radius: 6px; border: 2px solid; font: inherit; font-weight: 800; cursor: pointer; }
+.vp-nexttest[hidden] { display: none; }
+.vp-nexttest__b { font-size: .75rem; font-weight: 700; letter-spacing: .04em; }
+.vp-nexttest.is-ok { background: #2E7D32; border-color: #1B5E20; color: #fff; }
+.vp-nexttest.is-ok:hover { background: #256628; }
+.vp-nexttest.is-no, .vp-nexttest:disabled { background: #EF6C00; border-color: #B34700; color: #fff; cursor: not-allowed; opacity: 1; }
+.vp-times { margin: .35rem 0 0; padding: .35rem .5rem .35rem 1.6rem; border: 1px solid var(--line-2, #ccc); border-radius: 6px; font-size: .92rem; list-style: none; padding-left: .55rem; }
+.vp-times[hidden] { display: none; }
+.vp-times li + li { border-top: 1px dashed var(--line-1, #ddd); }
+.vp-times__n { font-weight: 800; }
+.vp-times__pin { margin-left: .4rem; font-family: var(--font-mono); color: var(--ink-2, #555); }
+.vp-times--row { margin: .2rem 0 0; padding: 0; border: 0; font-size: .8rem; }
+.vp-times--row li + li { border-top: 0; }
+
+/* Admin: stop a VE's portal */
+.dash .vp-stopbtn { border-color: #800020; color: #800020; }
+.dash .vp-stopbtn.is-on { background: #800020; color: #fff; }
+/* Demo only: the role buttons stay usable above the lock. */
+.vp-demo { position: relative; z-index: 96; }
+.dash .vp-nexttest, .dash .vp-nexttest:disabled { opacity: 1; white-space: nowrap; min-height: 0; }
+.dash .vp-nexttest.is-no, .dash .vp-nexttest:disabled { background: #EF6C00; border-color: #B34700; color: #fff; }
+.dash .vp-nexttest.is-ok { background: #2E7D32; border-color: #1B5E20; color: #fff; }
+.vp-now__actions { flex-wrap: wrap; align-items: stretch; gap: var(--sp-1, .35rem); }
+.dash .vp-now__actions .vp-savecopy { align-self: center; white-space: nowrap; }
+textarea.vp-last { min-height: 5.6em; }
+/* Save + Copy: the smallest control in the row (owner, 2026-12-13 5:29 PM). */
+.dash .vp-now .dash-row .btn.vp-savecopy, .dash .vp-now__actions #dash-save.vp-savecopy, .dash .btn.vp-savecopy {
+  min-height: 0; height: auto; padding: 1px 6px; font-size: .68rem; line-height: 1.3; font-weight: 500;
+  background: transparent; border: 1px solid #CFD8DC; color: #78909C; border-radius: 3px; box-shadow: none; align-self: center; flex: 0 0 auto; width: auto; }
+.dash .btn.vp-savecopy:hover { background: #ECEFF1; color: #546E7A; }
+/* The PIN: black on pale yellow in every theme and every row color, so it always reads (owner, 2026-12-13). */
+.dash .vp-pin, .dash tr .vp-pin, .dash .vp-myroom .vp-pin, [data-theme="dark"] .dash .vp-pin, .dash-dark .vp-pin {
+  color: #000 !important; background: #FFF3C4 !important; border: 2px solid #6B5200 !important;
+  -webkit-text-fill-color: #000; text-shadow: none; opacity: 1; font-family: var(--font-mono); }
+.dash .vp-pin__l { color: inherit; opacity: .85; }
+/* Session Applicants: FRN at normal size with the PIN large under it; exam times under the status. */
+.vp-frn { display: block; font-family: var(--font-mono); font-size: var(--step-0, 1rem); font-weight: 600; }
+.vp-col-s .vp-times--row { margin-top: .3rem; font-size: .82rem; white-space: nowrap; }
+.vp-col-s .vp-times--row li { line-height: 1.35; }
+/* Session Applicants: labelled FRN and PIN; session code under the time; the name as before, left. */
+.vp-idlbl { font-family: var(--font-sans, inherit); font-size: .7rem; font-weight: 800; letter-spacing: .05em; color: var(--ink-2, #555); }
+.vp-pinrow { display: flex; align-items: center; gap: .35rem; margin-top: .2rem; }
+.vp-pinrow .vp-pin--row { margin-top: 0; }
+.vp-time-code { display: block; width: max-content; margin-top: .2rem; font-size: .75rem; }
+td[data-label="Applicant"] { text-align: left; }
+.vp-name--pick { cursor: pointer; text-align: left; }
+.vp-name--pick:hover, .vp-name--pick:focus-visible { text-decoration: underline; outline: none; }
+/* READY and NOT READY: a matched pair, side by side. */
+.vp-readypair { flex-direction: row; flex-wrap: nowrap; align-items: flex-end; gap: .35rem; }
+.dash .vp-readypair .btn { margin: 0; min-width: 7.5rem; justify-content: center; }
+.dash .vp-readypair .vp-notready { margin-left: 0; }
+/* My Room heading: the room stands alone; the session code sits with the session name. */
+.vp-myroom__rm { font-family: var(--font-mono); font-size: 1.15rem; font-weight: 900; padding: 0 .45rem; border: 2px solid currentColor; border-radius: 4px; }
+.vp-myroom__sess { display: inline-flex; align-items: center; gap: .35rem; margin-left: 1.25rem; padding-left: 1.25rem; border-left: 1px solid var(--line-2, #ccc); font-weight: 600; }
+/* Login countdown: always in the top bar once signed in, and easy to see. */
+.vp-sess { order: -1; border-width: 2px; border-color: var(--au-blue-ink, #0b3d91); padding: .25rem .7rem; }
+.vp-sess__in { font-weight: 700; }
+.vp-sess__left { font-size: 1.15rem; }
+.vp-sess.is-idle { border-style: dashed; opacity: .85; }
+.vp-sess.is-idle .vp-sess__left { font-size: .85rem; }
