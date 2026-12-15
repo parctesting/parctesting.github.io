@@ -976,6 +976,8 @@ textarea.vp-last { min-height: 5.6em; }
 .vp-pinrow { display: flex; align-items: center; gap: .35rem; margin-top: .2rem; }
 .vp-pinrow .vp-pin--row { margin-top: 0; }
 .vp-time-code { display: block; width: max-content; margin-top: .2rem; font-size: .75rem; }
+/* The Calendly calendar beside the code (owner, 2026-12-15): "GM · A". */
+.vp-cal { font-weight: 400; }
 td[data-label="Applicant"] { text-align: left; }
 .vp-name--pick { cursor: pointer; text-align: left; }
 .vp-name--pick:hover, .vp-name--pick:focus-visible { text-decoration: underline; outline: none; }

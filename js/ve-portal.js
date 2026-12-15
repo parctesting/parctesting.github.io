@@ -108,6 +108,30 @@
     return c.join(' ');
   }
   function sessionLabel(code) { return SESSION_NAME[code] ? code + ' · ' + SESSION_NAME[code] : (code || ''); }
+  /* Owner, 2026-12-15: outside the named hours a booking's code says which Calendly calendar
+     it was booked on (XA for calendar A, XS for Short Notice, ...), and every booking shows its
+     calendar beside the code: "GM · A". The bot's Calendars tab says which (portal_calendars.py);
+     a booking it has not seen yet shows its session alone. The session (b.session) stays XP for
+     every Special: VEs check in, rooms and results work as before. */
+  var CODE_NAME = { XA: 'Calendar A', XB: 'Calendar B', XC: 'Calendar C (Midnight)', XD: 'Calendar D',
+    XS: 'Short Notice (calendar E)', XF: 'Calendar F', XT: 'Calendar S', XX: 'An X calendar', XY: 'YOUTH ONLY',
+    XZ: 'ZZ HamStudy', XH: 'YGM', XG: 'Good Morning Team', XM: 'Mid-Day Exams', XO: 'Mid-Day Group (Noon)',
+    XN: 'ANY-EXAM', XP: 'Special' };
+  function bookingCode(b) { return b.code || b.session || ''; }
+  function bookingTitle(b) {
+    var code = bookingCode(b), name = SESSION_NAME[code] || CODE_NAME[code] || '';
+    return [code + (name ? ' · ' + name : ''), b.cal ? 'Calendly calendar ' + b.cal : ''].filter(Boolean).join(' · ');
+  }
+  /** The code under the time in Session Applicants, with the calendar: "XA · A". */
+  function codeTag(b) {
+    return '<span class="vp-code-tag vp-time-code" title="' + esc(bookingTitle(b)) + '">' + esc(bookingCode(b)) +
+      (b.cal ? '<span class="vp-cal"> · ' + esc(b.cal) + '</span>' : '') + '</span>';
+  }
+  /** The same, as a chip (the Applicant Tracker). */
+  function bookingChip(b) {
+    if (!b.code && !b.cal) return sessChip(b.session);
+    return '<span class="vp-sess" title="Session: ' + esc(bookingTitle(b)) + '">' + esc(bookingCode(b) + (b.cal ? ' · ' + b.cal : '')) + '</span>';
+  }
   /** The applicant's session, from their booked time: shown wherever the applicant is (owner, 2026-12-11). */
   function sessChip(code) {
     code = slotCode(code); if (!code) return '';
@@ -443,6 +467,10 @@
         city: pl[0], state: pl[1], phone: '(334) 555-02' + String(i).padStart(2, '0'), email: b[2].split(' ')[0].toLowerCase() + '.applicant@example.org',
         sq: preset, sqBy: preset ? (i % 2 ? 'KD0XAB (Team Lead)' : 'KD0XAA (Admin)') : '',
         age: { 10: 14, 13: 17 }[i] || null, resched: i === 4 || undefined });
+      // The Calendly calendar each was booked on (owner, 2026-12-15); a Special's code follows it.
+      var dcal = 'ABACEABDFASABEAAC'.charAt(i), dsess = sessionFor(at);
+      bookings[bookings.length - 1].cal = dcal;
+      bookings[bookings.length - 1].code = dsess === 'XP' ? ({ A: 'XA', B: 'XB', C: 'XC', D: 'XD', E: 'XS', F: 'XF', S: 'XT' })[dcal] : dsess;
       var t = at.getTime(), x = EXAMS[b[3][0]];
       if (t > now) return;
       var r = { id: uid(), bookingId: bid, scheduled: at.toISOString(), date: today, slot: sessionFor(at),
@@ -2321,8 +2349,7 @@
       // Rescheduled: one flat grey row, with nothing to load, set or count down.
       if (b.status === 'Rescheduled') {
         html += '<tr class="is-resched">' +
-          '<td data-label="Time"><span class="vp-time">' + esc(centralClock(b.start)) + '</span>' +
-            '<span class="vp-code-tag vp-time-code" title="' + esc(SESSION_NAME[b.session] || '') + '">' + esc(b.session || '') + '</span></td>' +
+          '<td data-label="Time"><span class="vp-time">' + esc(centralClock(b.start)) + '</span>' + codeTag(b) + '</td>' +
           '<td data-label="Applicant"><span class="vp-name">' + esc(b.name) + '</span>' +
             '<span class="vp-sub">' + [b.callsign ? '<span class="mono">' + esc(b.callsign) + '</span>' : 'No call sign', esc([b.city, b.state].filter(Boolean).join(', '))].filter(Boolean).join(' · ') + '</span></td>' +
           '<td data-label="Exam">' + (b.exams.length ? examBadges(b.exams) : '—') + '</td>' +
@@ -2358,8 +2385,8 @@
       html += '<tr class="' + (mine ? 'is-current' : '') + (b.status === 'Done' ? ' is-done' : '') + (k === cur ? ' in-current' : '') + (inSetup ? ' is-setup' : '') + '">' +
         '<td data-label="Time"><span class="vp-time' + (ts ? ' vp-time--' + ts : '') + '">' + esc(centralClock(b.start)) + '</span>' +
           (b.status === 'Done' ? '' : '<span class="vp-tminus mono" data-start="' + new Date(b.start).getTime() + '">' + tMinus(new Date(b.start).getTime()) + '</span>') +
-          // The session code under the time (owner, 2026-12-13).
-          '<span class="vp-code-tag vp-time-code" title="' + esc(SESSION_NAME[b.session] || '') + '">' + esc(b.session || '') + '</span></td>' +
+          // The session code under the time (owner, 2026-12-13), with the booking's calendar (2026-12-15).
+          codeTag(b) + '</td>' +
         // The name as it was; it still opens the session's VEs when clicked.
         '<td data-label="Applicant"><span class="vp-name vp-name--pick" role="button" tabindex="0" data-manifest="' + esc(k) + '" title="VEs on this applicant">' + esc(shownName) + '</span> ' + (isYouth(suAge) ? '<span class="vp-youth">YOUTH</span>' : '') +
           (b.replacement ? ' <span class="vp-repltag">REPLACEMENT</span>' : '') +
@@ -2692,7 +2719,7 @@
           '<span class="vp-tk__room">' + esc((b.where && b.where.room) || d.aroom || '—') + '</span>' +
           '<span class="vp-tk__name">' + esc(suName(d) || b.name) + '</span>' +
           '<span class="vp-tk__timer mono" data-tk-timer>00:00</span>' +
-          '<span class="vp-tk__facts">' + sessChip(b.session) + (b.exams.length ? examBadges(b.exams) : '') +
+          '<span class="vp-tk__facts">' + bookingChip(b) + (b.exams.length ? examBadges(b.exams) : '') +
             '<span class="vp-tk__mode">' + esc((d.aphase || '—').toUpperCase()) + '</span>' +
             '<span>SQ ' + (sq ? esc(sqText(sq)) : '<span class="vp-sqtag is-needed">Needed</span>') + '</span>' +
             '<span>Age ' + ageHtml(b.age != null ? b.age : d.age ? +d.age : null) + '</span>' + astatusTag(astatusOf(b)) +
