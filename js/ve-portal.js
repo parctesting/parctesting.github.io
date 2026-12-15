@@ -41,8 +41,84 @@
 
   var API = (main.getAttribute('data-api') || '').trim();
   var DEMO = !API;
-  // Admin Plus (owner, 2026-12-12): above Admin, below Overlord; runs the Room Status Bar.
-  var ROLES = ['VE', 'Team Lead', 'Admin', 'Admin Plus', 'Overlord'];
+  // Super Admin (owner, 2026-12-15; was "Admin Plus"): every Overlord function; the Overlord keeps the highest override authority.
+  var ROLES = ['VE', 'Team Lead', 'Admin', 'Super Admin', 'Overlord'];
+  /*
+   * One place for who can do what (owner, 2026-12-15): each feature names the lowest role that has it,
+   * and every role above has it too. The server (Code.gs PERMS) holds the same list and enforces it.
+   */
+  var PERMS = {
+    'lead': 'Team Lead', 'setup.set': 'Team Lead', 'setup.lock': 'Admin',
+    'exam.complete': 'Team Lead', 'exam.forcestop': 'Team Lead', 'room.help': 'Team Lead',
+    'exam.correct': 'Team Lead', 'disposition': 'Team Lead', 'move': 'Admin',
+    'admin': 'Admin', 've.stop': 'Admin', 'exam.repeatKT': 'Admin', 'exam.override.admin': 'Admin',
+    'superadmin': 'Super Admin', 'rooms.set': 'Super Admin', 'rooms.move': 'Super Admin', 'rooms.readyClear': 'Super Admin',
+    'roles.manage': 'Super Admin', 've.password': 'Super Admin', 'history': 'Super Admin', 'exam.override.superadmin': 'Super Admin',
+    'layout.main': 'Super Admin', 'alarm.brief': 'Super Admin',
+    'exam.override.any': 'Overlord'
+  };
+  var ROLE_ALIAS = { 'Admin Plus': 'Super Admin' };
+  var ROLE_SCREENS = { tl: 'Team Lead', ad: 'Admin', sa: 'Super Admin', ol: 'Overlord' };   // Screen list: role screens
+  /* LOCK SET (2026-12-15): a lock yields to the person who set it, any higher role, and any Overlord. */
+  function lockYields(lk) { return !lk || lk.by === me.call || me.role === 'Overlord' || rank(me.role) > rank(ROLE_ALIAS[lk.role] || lk.role); }
+  function lockedText(lk) {
+    return 'This function has been manually locked by ' + (lk.name || lk.by) + ' (' + lk.by + ', ' + lk.role + '), whose administrative role has ' +
+      'higher precedence than yours. You cannot change this setting unless the lock is released or an authorized higher-level user overrides it.';
+  }
+  /*
+   * Exam eligibility (owner, 2026-12-15); the same rules as examElig_ in Code.gs, which is what enforces them.
+   * hist: finished results for the applicant, oldest first. booked: the exams on the booking.
+   */
+  var COURTESY_SECS = 600, COURTESY_SCORE = 30;   // 10:00 or less, and MORE than 30
+  function eligCalc(hist, booked, date, slot, role) {
+    var out = {}, mm = function (x) { return fmtDur(x); };
+    var here = function (code) { return hist.filter(function (h) { return h.exam === code && h.date === date && (!slot || h.slot === slot); }).pop(); };
+    var ktPass = hist.filter(function (h) { return h.exam === 'KT' && h.passed; }).pop();
+    if (booked.length && booked.indexOf('KT') < 0 && booked.some(function (x) { return x === 'AG' || x === 'AE'; }))
+      out.KT = { ok: false, need: 'Admin', why: 'Booked for ' + booked.join(' + ') + ', not KT', verbal: false };
+    else if (ktPass) out.KT = { ok: false, need: 'Admin', why: 'Already passed KT (' + ktPass.score + '/' + ktPass.out + ' on ' + ktPass.date + ')', verbal: false, prev: ktPass };
+    else out.KT = { ok: true, need: null, why: hist.some(function (h) { return h.exam === 'KT'; }) ? 'Retake after a fail' : 'First KT', verbal: false };
+    [['AG', 'KT'], ['AE', 'AG']].forEach(function (p) {
+      var code = p[0], from = p[1];
+      if (booked.indexOf(code) >= 0) { out[code] = { ok: true, need: null, why: 'Booked for ' + code, verbal: true }; return; }
+      var prev = here(from);
+      if (!prev) { out[code] = { ok: false, need: 'Overlord', why: 'Not booked for ' + code + ', and no ' + from + ' in this session', verbal: true }; return; }
+      var res = from + ' ' + mm(prev.secs) + ', ' + prev.score + '/' + prev.out;
+      if (prev.secs > 0 && prev.secs <= COURTESY_SECS && prev.score > COURTESY_SCORE) out[code] = { ok: true, need: null, courtesy: true, why: 'Courtesy proceed: ' + res, verbal: true, prev: prev };
+      else if (prev.secs > 0 && prev.secs < 900 && prev.score > 28) out[code] = { ok: false, need: 'Admin', why: 'Courtesy not met (' + res + '); Admin may allow (under 15:00 and over 28)', verbal: true, prev: prev };
+      else if (prev.passed && prev.secs > 0 && prev.secs < 1800) out[code] = { ok: false, need: 'Super Admin', why: 'Courtesy not met (' + res + '); Super Admin may allow (passed, under 30:00)', verbal: true, prev: prev };
+      else out[code] = { ok: false, need: 'Overlord', why: 'Courtesy not met (' + res + '); only an Overlord may allow it', verbal: true, prev: prev };
+    });
+    Object.keys(out).forEach(function (k) { out[k].canOverride = !out[k].ok && rank(role) >= rank(out[k].need); });
+    return out;
+  }
+  function demoCanMove(db, date, slot) {
+    if (can('move')) return true;
+    var t = db.sessionVes.filter(function (x) { return x.call === me.call && x.date === date && vSlot(x.slot) === vSlot(slot) && !x.absent; }).pop();
+    return !!t && funcList(t.func).some(function (f) { return f === 'ZOOM' || f === 'ADMN' || f === 'ASET'; });
+  }
+  function demoOfficial(db, rec) {
+    var t = db.sessionVes.filter(function (x) { return x.call === me.call && x.date === rec.date && vSlot(x.slot) === vSlot(rec.slot) && !x.absent; }).pop();
+    var hasTime = !!t && funcList(t.func).indexOf('TIME') >= 0, mine = t && /^RM\d{1,2}$/.test(t.room || '') ? 'R' + t.room.slice(2) : '';
+    var b = db.bookings.filter(function (x) { return x.id === rec.bookingId; })[0], w = b ? demoWhere(db, b) : null, theirs = w && w.room ? w.room : '';
+    if (!hasTime) return { ok: false, why: 'your VE task is not TIME' };
+    if (!theirs) return { ok: false, why: 'the applicant has not been moved to a room' };
+    if (theirs !== mine) return { ok: false, why: 'the applicant is in ' + theirs + ', you are in ' + (mine || 'no room') };
+    return { ok: true };
+  }
+  function demoHistory(db, r) {
+    var nm = normName(r.applicant);
+    return db.results.filter(function (x) {
+      if (x.status === 'Reset' || x.score == null || x.score === '' || x.status === 'In progress') return false;
+      return (r.bookingId && x.bookingId === r.bookingId) || (nm && normName(x.applicant) === nm);
+    }).map(function (x) {
+      return { exam: x.exam, score: +x.score, out: +x.out, secs: +x.elapsed || 0, passed: +x.score >= EXAMS[x.exam].pass, date: x.date, slot: x.slot, started: x.started };
+    }).sort(function (a, b) { return a.started < b.started ? -1 : 1; });
+  }
+  function can(feature, role) {
+    var r = role || (me && me.role);
+    return !!r && ROLES.indexOf(ROLE_ALIAS[r] || r) >= ROLES.indexOf(PERMS[feature]);
+  }
   var EXAMS = {
     KT: { name: 'Technician', out: 35, pass: 26 },
     AG: { name: 'General', out: 35, pass: 26 },
@@ -51,7 +127,7 @@
   /* PARC session codes. sessionFor() picks one from a booking's start time in
      Central time; the rules are listed there. */
   var SESSIONS = [
-    ['GM', 'Morning'], ['MB', 'Midday'], ['TW', 'Evening (Tue/Wed)'], ['SS', 'Weekend (Sat AM, Sun PM)'],
+    ['GM', 'Morning'], ['MB', 'Midday Noon'], ['TW', 'Evening (Tue/Wed)'], ['SS', 'Weekend (Sat AM, Sun PM)'],
     ['LN', 'Late Night'], ['WN', 'Very Late Night'], ['VC', 'Vampire Crew'], ['XP', 'Special']
   ];
   /* Retired codes: MJ and MK are MB (2026-12-11); Special is XP (2026-12-13),
@@ -107,7 +183,10 @@
     if (d.notes) c.push('<span class="vp-su-chip vp-su-chip--note" title="' + esc(d.notes) + '">⚠ Note</span>');
     return c.join(' ');
   }
-  function sessionLabel(code) { return SESSION_NAME[code] ? code + ' · ' + SESSION_NAME[code] : (code || ''); }
+  function sessionLabel(code) { return SESSION_NAME[code] ? code + ' · ' + SESSION_NAME[code] : /^X[A-Z]$/.test(code || '') ? code + ' · ' + (CODE_NAME[code] || 'Special') : (code || ''); }
+  /** For VEs every Special (XA, XB, XC…) is XP: a VE checked in to XP covers them all (owner, 2026-12-15). */
+  function vKey(k) { return String(k || '').replace(/\|X[A-Z]$/, '|XP'); }   // date|XA -> date|XP for the session's VEs
+  function vSlot(c) { c = String(c || '').toUpperCase(); return /^X[A-Z]$/.test(c) ? 'XP' : c; }
   /* Owner, 2026-12-15: outside the named hours a booking's code says which Calendly calendar
      it was booked on (XA for calendar A, XS for Short Notice, ...), and every booking shows its
      calendar beside the code: "GM · A". The bot's Calendars tab says which (portal_calendars.py);
@@ -329,7 +408,7 @@
   // Every change is recorded with the VE who made it. The server does this for
   // the live portal; the demo keeps the same log in this browser.
   var READ_ONLY = { 'me': 1, 'profile.get': 1, 'history.list': 1, 'schedule.list': 1, 'results.list': 1, 'phonebook.list': 1, 'manifest.list': 1, 'pageout.list': 1,
-    'session.roster': 1, 'exam.crew': 1, 'obs.list': 1, 'calendar.status': 1, 'replacement.list': 1, 'retest.list': 1, 'activity.list': 1, 'exam.timer': 1 };
+    'session.roster': 1, 'exam.crew': 1, 'obs.list': 1, 'calendar.status': 1, 'replacement.list': 1, 'retest.list': 1, 'activity.list': 1, 'exam.timer': 1, 'exam.elig': 1, 'exam.records': 1, 'dispositions.list': 1 };
   function auditText(a, r) {
     var rec = r.rec || {}, v = r.ve || {}, p = r.pageout || {}, sq = function (x) { return String(x || '').replace(/^OTHER:/, ''); };
     switch (a) {
@@ -338,9 +417,14 @@
          rec.sq ? 'SQ ' + sq(rec.sq) : '', rec.slot, rec.room].filter(Boolean).join(' · ')];
       case 'results.verify':  return [r.undo ? 'Undid verification' : 'Verified result', 'result ' + r.id];
       case 'rooms.ready':     return [r.ready ? 'Room READY' : 'Room READY off', [r.slot, r.room].filter(Boolean).join(' · ')];
+      case 'rooms.help':      return [r.on ? 'Room HELP NEEDED' : 'Room HELP cleared', [r.slot, r.room].filter(Boolean).join(' · ')];
       case 'rooms.notready':  return [r.on ? 'Room NOT READY' : 'Room NOT READY cleared', [r.slot, r.room, r.why].filter(Boolean).join(' · ')];
       case 'setup.set':       return ['Applicant setup (SET)', (r.applicant || '') + (r._changed ? ' · ' + r._changed : '')];
       case 'applicant.age':   return ['Applicant age', (r.applicant || '') + ' · ' + r.age];
+      case 'exam.start':      return [r._action === 'override' ? 'Exam OVERRIDE' : r.mode === 'review' ? 'Loaded for review' : 'Started exam',
+        [r.applicant, r.exam, r._why, r.explain ? 'reason: ' + r.explain : ''].filter(Boolean).join(' · ')];
+      case 'exam.complete':   return ['Marked exam ' + (r.as || 'Done'), r.applicant || ''];
+      case 'exam.forcestop':  return ['FORCE STOP TIMER', (r.applicant || '') + (r._secs != null ? ' · kept ' + fmtDur(r._secs) : '')];
       case 've.stop':         return [r.on ? 'Stopped a VE\'s portal' : 'Restarted a VE\'s portal', r.call];
       case 'sq.set':          return ['Set SQ', sq(r.sq)];
       case 'session.checkin': return ['Checked in', [r.date, r.slot, r.room, r.func].filter(Boolean).join(' · ')];
@@ -414,7 +498,7 @@
   }
 
   /* ---------------------------------------------- demo backend (no server) */
-  var DEMO_USERS = { 'VE': 'KD0XAD', 'Team Lead': 'KD0XAB', 'Admin': 'KD0XAK', 'Admin Plus': 'KD0XAP', 'Overlord': 'KD0XAA' };
+  var DEMO_USERS = { 'VE': 'KD0XAD', 'Team Lead': 'KD0XAB', 'Admin': 'KD0XAK', 'Super Admin': 'KD0XAS', 'Overlord': 'KD0XAA' };
 
   function demoSeed() {
     var today = centralDate(), y = centralDate(new Date(Date.now() - 86400000));
@@ -429,7 +513,7 @@
     var manifest = [
       ve('KD0XAA', 'Sample Overlord', 'Overlord', 'Active', ['ARRL', 'W5YI'], later, 'Central', 10),
       ve('KD0XAK', 'Sample Admin', 'Admin', 'Active', ['ARRL'], later, 'Central', 20),
-      ve('KD0XAP', 'Sample Admin Plus', 'Admin Plus', 'Active', ['ARRL'], later, 'Central', 14),
+      ve('KD0XAS', 'Sample Super Admin', 'Super Admin', 'Active', ['ARRL'], later, 'Central', 14),
       ve('KD0XAB', 'Sample Lead One', 'Team Lead', 'Active', ['ARRL'], later, 'Central', 11),
       ve('KD0XAC', 'Sample Lead Two', 'Team Lead', 'Active', ['ARRL', 'GLAARG'], soon, 'Eastern', 12),
       ve('KD0XAD', 'Sample VE Dana', 'VE', 'Active', ['ARRL'], later, 'Central', 13),
@@ -459,12 +543,13 @@
       var bid = 'demo-' + today + '-' + i;
       // Some bookings already carry an SQ entered by the Admin or Team Lead.
       var preset = i % 3 === 0 ? ['ONL', 'HRP', 'REF', 'RPT', 'HS', 'ARRL'][i % 6] : '';
-      var places = [['Opelika', 'AL'], ['Auburn', 'AL'], ['Columbus', 'GA'], ['Tulsa', 'OK'], ['Dayton', 'OH'], ['Mesa', 'AZ'], ['Ames', 'IA']];
+      // ZIPs include leading zeros (Boston, Newark) to show they come through as text.
+      var places = [['Opelika', 'AL', '36801'], ['Boston', 'MA', '02134'], ['Columbus', 'GA', '31901'], ['Newark', 'NJ', '07102'], ['Dayton', 'OH', '45402'], ['Mesa', 'AZ', '85201'], ['Ames', 'IA', '50010']];
       var pl = places[i % places.length];
       bookings.push({ id: bid, date: today, start: at.toISOString(), name: b[2], exams: b[3], session: sessionFor(at),
         callsign: b[3][0] !== 'KT' ? 'KQ4' + String.fromCharCode(65 + i) + 'S' + String.fromCharCode(65 + (i * 3) % 26) : '',
         frn: '00' + String(31000000 + i * 104729).slice(0, 8), pin: String(1000 + (i * 7919) % 9000),   // a PIN is 4 digits
-        city: pl[0], state: pl[1], phone: '(334) 555-02' + String(i).padStart(2, '0'), email: b[2].split(' ')[0].toLowerCase() + '.applicant@example.org',
+        city: pl[0], state: pl[1], zip: pl[2], street: (100 + i * 7) + ' Sample St', phone: '(334) 555-02' + String(i).padStart(2, '0'), email: b[2].split(' ')[0].toLowerCase() + '.applicant@example.org',
         sq: preset, sqBy: preset ? (i % 2 ? 'KD0XAB (Team Lead)' : 'KD0XAA (Admin)') : '',
         age: { 10: 14, 13: 17 }[i] || null, resched: i === 4 || undefined });
       // The Calendly calendar each was booked on (owner, 2026-12-15); a Special's code follows it.
@@ -489,6 +574,8 @@
       } else if (t + 3 * 60000 > now) return;         // booked, VE not started yet
       results.push(r);
     });
+    // Specials show their calendar's code (XA, XB, XS…) under the time (owner, 2026-12-15), as on the live
+    // site, where the booking sheet has no Session column: the session itself stays XP, as it does there.
     // The rest of the week: a lighter schedule of bookings on each other day.
     var wk = new Date(today + 'T12:00:00Z').getUTCDay();
     var later = [[7, 10, ['KT']], [12, 15, ['AG']], [17, 30, ['KT']], [19, 15, ['AE']], [19, 45, ['KT', 'AG']], [0, 45, ['KT']]];
@@ -541,11 +628,11 @@
     if (results[1]) obs.push({ key: results[1].bookingId, call: results[1].ve, name: 'Sample VE', at: results[1].started,
       text: 'Applicant asked to adjust the camera; resolved before question 1.' });
     return { manifest: manifest, results: results, pageouts: pageouts, bookings: bookings, sessionVes: sessionVes, crew: crew, obs: obs,
-      seededFor: today, v: 11 };
+      seededFor: today, v: 13 };
   }
   function demoDb() {
     var db = store.get(LS, 'vp-demo-db', null);
-    if (!db || db.seededFor !== centralDate() || db.v !== 11) { db = demoSeed(); store.set(LS, 'vp-demo-db', db); }
+    if (!db || db.seededFor !== centralDate() || db.v !== 13) { db = demoSeed(); store.set(LS, 'vp-demo-db', db); }
     return db;
   }
   function demoSave(db) { store.set(LS, 'vp-demo-db', db); }
@@ -578,8 +665,17 @@
       var o = Object.assign({}, b, r ? { status: r.status === 'In progress' ? 'In progress' : 'Done', ve: r.ve,
         score: r.status !== 'In progress' && r.score != null ? r.score + '/' + r.out : '',
         times: results.filter(function (x) { return (x.bookingId ? x.bookingId === b.id : x.date === b.date && normName(x.applicant) === normName(b.name)) && x.status !== 'In progress' && x.status !== 'Reset' && x.elapsed != null; })
-          .sort(function (a, c) { return a.started < c.started ? -1 : 1; }).slice(0, 3).map(function (x) { return { exam: x.exam, secs: x.elapsed, score: x.score, out: x.out }; }),
-        run: r.status === 'In progress' ? (r.run || { acc: 0, since: new Date(r.started).getTime() }) : null } : { status: 'Waiting' });
+          .sort(function (a, c) { return a.started < c.started ? -1 : 1; }).slice(0, 3).map(function (x) { return { id: x.id, ve: x.ve, exam: x.exam, secs: x.elapsed, score: x.score, out: x.out }; }),
+        run: r.status === 'In progress' ? (r.forcedBy ? { acc: r.elapsed || 0, since: null } : r.run || { acc: 0, since: new Date(r.started).getTime() }) : null,
+        doneLabel: r.doneAs || '', recId: r.id, resultExam: r.exam,
+        forced: r.forcedBy && r.status === 'In progress' ? { by: r.forcedBy, at: r.forcedAt, secs: r.elapsed || 0 } : null } : { status: 'Waiting' });
+      var ddb = demoDb();
+      o.examLog = (ddb.examLog || []).filter(function (x) { return x.bookingId === b.id; });
+      var dsp = (ddb.dispositions || []).filter(function (x) { return x.bookingId === b.id; }).pop();
+      if (dsp && dsp.disposition !== 'Reopened' && !(r && r.started > dsp.at)) {
+        o.status = 'Closed'; o.disposition = { what: dsp.disposition, explain: dsp.explain, by: dsp.by, at: dsp.at };
+      }
+      (o.times || []).forEach(function (t) { t.corr = (ddb.corrections || []).filter(function (c) { return c.recId === t.id; }); t.corrected = t.corr.length; });
       if (!o.sq && r && r.sq) { o.sq = r.sq; o.sqBy = r.ve; }
       o.jobs = jobs[b.id] || null;
       o.notes = (obs || []).filter(function (x) { return x.key === b.id; }).length;
@@ -601,6 +697,7 @@
       var nr = !!(x && x.notReady);
       if (nr) ready = false;
       return { room: id, on: on, task: task, ready: ready, readyBy: ready ? x.readyBy : '',
+        help: !!(x && x.help), helpBy: x && x.help ? x.helpBy : '', helpWhy: x && x.help ? x.helpWhy || '' : '',
         notReady: nr, notReadyWhy: nr ? x.notReadyWhy : '', notReadyBy: nr ? x.notReadyBy : '', notReadyAt: nr ? x.notReadyAt : null };
     });
   }
@@ -623,7 +720,7 @@
   function demo(action, d) {
     var db = demoDb();
     if (action === 'me' || action === 'signin') {
-      var role = store.get(LS, 'vp-demo-role', 'VE');
+      var role = store.get(LS, 'vp-demo-role', 'VE'); role = ROLE_ALIAS[role] || role;   // the page before 2026-12-15 says Admin Plus
       var u = db.manifest.filter(function (v) { return v.call === DEMO_USERS[role]; })[0];
       // In the demo the Overlord stands in for Gary and Collin, who alone may deactivate.
       return { ok: true, token: 'demo', user: { call: u.call, name: u.name, role: u.role, canDeactivate: u.role === 'Overlord', tz: u.tz || '', tzLocal: !!u.tzLocal } };
@@ -638,10 +735,29 @@
       return { ok: true };
     }
     if (action === 'results.upsert') {
+      if (d.rec && d.rec.status === 'Reported') {
+        var off = demoOfficial(db, d.rec);
+        if (!off.ok) {
+          var xo = EXAMS[d.rec.exam];
+          db.obs.push({ key: d.rec.bookingId || d.rec.id, applicant: d.rec.applicant, call: me.call, name: me.name, at: new Date().toISOString(),
+            text: 'Unofficial time (not the official exam record: ' + off.why + '). Date ' + d.rec.date + ' · submitted ' + centralClock(new Date().toISOString()) + ' CT · room ' +
+              (d.rec.room || '—') + ' · ' + d.rec.applicant + ' · By ' + me.call + ' · exam ' + d.rec.exam + ' · duration ' + (d.rec.elapsed == null ? '—' : fmtDur(d.rec.elapsed)) +
+              ' · score ' + (d.rec.score == null || d.rec.score === '' ? '—' : d.rec.score + '/' + xo.out) });
+          demoSave(db); return { ok: true, noted: off.why };
+        }
+      }
       var rec = Object.assign({}, d.rec, { ve: me.call, timeBy: d.rec.timeTyped ? me.call : '' }), post = rec.post;
       delete rec.timeTyped; delete rec.post;
       var i = db.results.findIndex(function (r) { return r.id === rec.id; });
+      if (i < 0) {   // a new exam record needs its START (Code.gs upsertResult_)
+        var st9 = (db.examLog || []).filter(function (y) { return y.recId === rec.id && /^(start|override)/.test(y.action); }).pop();
+        if (!st9) { var ne = new Error('Start the exam first: Load the applicant and choose Start ' + rec.exam + ' (Review Purposes Only does not start an exam).'); ne.code = 'notstarted'; throw ne; }
+        if (st9.exam !== rec.exam) { var ne2 = new Error('This exam was started as ' + st9.exam + ', not ' + rec.exam + '. Choose Start ' + rec.exam + ' to change it.'); ne2.code = 'notstarted'; throw ne2; }
+      }
       if (i >= 0) {
+        var ex9 = db.results[i];
+        if (ex9.forcedBy && !d.rec.timeTyped) { rec.run = { acc: ex9.elapsed || 0, since: null }; rec.elapsed = ex9.elapsed; }   // seconds
+        if (ex9.doneAs && rec.status === 'In progress') rec.status = ex9.status;
         if (db.results[i].ve !== me.call && rank(me.role) < 1) throw new Error('That result belongs to another VE.');
         if (db.results[i].status === 'Reset') { var re = new Error('An Admin reset this exam. Load the applicant again to start over.'); re.code = 'reset'; throw re; }
         if (db.results[i].status === 'Verified') rec.status = 'Verified';
@@ -669,9 +785,9 @@
       return { ok: true, sessionVes: svs, stopped: (db.stops || {})[me.call] || null, stops: rank(me.role) >= 2 ? db.stops || {} : undefined, rooms: d.slot ? demoRooms(db, d.roomsDate || from, d.slot) : undefined, bookings: list.map(function (b) {
         b.where = demoWhere(db, b);
         if (!lead) {   // Team Lead and up (a VE: exam.ids on Load, or the PIN of an applicant in their own room)
-          var mySv = db.sessionVes.filter(function (x) { return x.date === b.date && x.slot === b.session && x.call === me.call && !x.absent; })[0];
+          var mySv = db.sessionVes.filter(function (x) { return x.date === b.date && vSlot(x.slot) === vSlot(b.session) && x.call === me.call && !x.absent; })[0];
           var inMine = mySv && /^RM\d{1,2}$/.test(mySv.room || '') && b.where && b.where.room === 'R' + mySv.room.slice(2);
-          delete b.phone; delete b.email; delete b.frn; if (!inMine) delete b.pin;
+          delete b.phone; delete b.email; delete b.frn; delete b.zip; delete b.street; if (!inMine) delete b.pin;
         }
         if (b.setup) {
           // A VE sees the newest SET only, without address, phone or email.
@@ -744,7 +860,7 @@
       demoSave(db); return { ok: true };
     }
     if (action === 'rooms.set') {
-      demoNeed('Admin Plus');
+      demoNeed('Super Admin');
       var rlist = demoRooms(db, d.date, d.slot), rr = rlist.filter(function (x) { return x.room === d.room; })[0];
       if (!rr) throw new Error('Unknown room.');
       var task = d.task === undefined ? rr.task : (d.task || '');
@@ -755,11 +871,12 @@
       var old0 = db.rooms[d.date + '|' + d.slot + '|' + d.room] || {}, keep0 = !!old0.ready && on0 && (task === 'Testing' || task === 'Tech Support');
       db.rooms[d.date + '|' + d.slot + '|' + d.room] = { on: on0, task: task, by: me.call, at: new Date().toISOString(),
         ready: keep0, readyBy: keep0 ? old0.readyBy : '', readyAt: keep0 ? old0.readyAt : '',
-        notReady: on0 && !!old0.notReady, notReadyWhy: old0.notReadyWhy, notReadyBy: old0.notReadyBy, notReadyAt: old0.notReadyAt };
+        notReady: on0 && !!old0.notReady, notReadyWhy: old0.notReadyWhy, notReadyBy: old0.notReadyBy, notReadyAt: old0.notReadyAt,
+        help: !!old0.help, helpBy: old0.helpBy, helpAt: old0.helpAt, helpWhy: old0.helpWhy };
       demoSave(db); return { ok: true, rooms: demoRooms(db, d.date, d.slot) };
     }
     if (action === 'rooms.ready') {
-      if (!d.ready && !roomBoss()) throw new Error('Only an Overlord or Admin Plus turns READY off. It goes off by itself when an applicant goes into the room.');
+      if (!d.ready && !roomBoss()) throw new Error('Only an Overlord or Super Admin turns READY off. It goes off by itself when an applicant goes into the room.');
       if (d.ready && !roomBoss()) {
         var sv0 = db.sessionVes.filter(function (x) { return x.date === d.date && x.slot === d.slot && x.call === me.call; })[0];
         var mine0 = sv0 && /^RM\d{1,2}$/.test(sv0.room || '') ? 'R' + sv0.room.slice(2) : '';
@@ -772,6 +889,15 @@
       x1.ready = !!d.ready; x1.readyBy = d.ready ? me.call : ''; x1.readyAt = d.ready ? new Date().toISOString() : '';
       if (d.ready) { x1.notReady = false; x1.notReadyWhy = ''; x1.notReadyBy = ''; x1.notReadyAt = ''; }   // READY ends NOT READY
       db.rooms[k1] = x1; demoSave(db); return { ok: true, rooms: demoRooms(db, d.date, d.slot) };
+    }
+    if (action === 'rooms.help') {
+      demoNeed('Team Lead');
+      var cur3 = demoRooms(db, d.date, d.slot).filter(function (x) { return x.room === d.room; })[0];
+      db.rooms = db.rooms || {};
+      var k3 = d.date + '|' + d.slot + '|' + d.room, x3 = db.rooms[k3] || { on: cur3.on, task: cur3.task };
+      if (d.on && !String(d.why || '').trim()) throw new Error('Enter what help is needed.');
+      x3.help = !!d.on; x3.helpBy = d.on ? me.call : ''; x3.helpAt = d.on ? new Date().toISOString() : ''; x3.helpWhy = d.on ? String(d.why).trim().slice(0, 200) : '';
+      db.rooms[k3] = x3; demoSave(db); return { ok: true, rooms: demoRooms(db, d.date, d.slot) };
     }
     if (action === 'rooms.notready') {
       var why2 = String(d.why || '').trim().slice(0, 120);
@@ -790,7 +916,7 @@
       db.rooms[k2] = x2; demoSave(db); return { ok: true, rooms: demoRooms(db, d.date, d.slot) };
     }
     if (action === 'rooms.move') {
-      demoNeed('Overlord');
+      if (!demoCanMove(db, d.date, d.slot)) throw new Error('Only Admin and up, or a VE whose task is ZOOM, ADMN or ASET, moves applicants.');
       if (!d.bookingId) throw new Error('Load an applicant first.');
       (db.roomlog = db.roomlog || []).push({ at: new Date().toISOString(), bookingId: d.bookingId, room: d.room || '', by: me.call });
       demoClearReady(db, d.date, d.slot, d.room);
@@ -798,10 +924,7 @@
       demoSave(db); return { ok: true };
     }
     if (action === 'exam.assign') {
-      if (d.bookingId && (!d.call || d.call === me.call) && /^RM\d{1,2}$/.test(d.room || '')) {
-        (db.roomlog = db.roomlog || []).push({ at: new Date().toISOString(), bookingId: d.bookingId, room: 'R' + d.room.slice(2), by: me.call });
-        demoClearReady(db, d.date, d.slot, 'R' + d.room.slice(2));
-      }
+      // 2026-12-15: loading or timing no longer moves the applicant; only MOVE does.
       var who = d.call && d.call !== me.call ? (demoNeed('Team Lead'), d.call) : me.call;
       var cr = db.crew.filter(function (x) { return x.key === d.key && x.call === who; })[0];
       if (!cr) { cr = { key: d.key, bookingId: d.bookingId || '', applicant: d.applicant || '', date: d.date, call: who, events: [], loads: [] }; db.crew.push(cr); }
@@ -958,13 +1081,135 @@
       var sdata = {};
       Object.keys(d.data || {}).forEach(function (k) { var v = d.data[k]; if (v !== '' && v != null && v !== false) sdata[k] = String(v === true ? '1' : v); });
       if (sdata.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(sdata.email)) throw new Error('That email address does not look right.');
-      var before = (sb.setup && sb.setup.length ? sb.setup[sb.setup.length - 1].data : {});
-      d._changed = Object.keys(Object.assign({}, before, sdata)).filter(function (k) { return String(before[k] || '') !== String(sdata[k] || ''); }).join(', ') || 'no changes';
-      sb.setup = (sb.setup || []).concat([{ data: sdata, by: me.call, byName: me.name, at: new Date().toISOString() }]);
+      var last9 = sb.setup && sb.setup.length ? sb.setup[sb.setup.length - 1] : null;
+      var before = last9 ? last9.data : {};
+      var mode9 = d.mode === 'lock' || d.mode === 'unlock' ? d.mode : 'set', lk9 = last9 && last9.lock;
+      if (mode9 !== 'set') demoNeed('Team Lead');
+      if (lk9 && !lockYields(lk9)) { var le = new Error(lockedText(lk9)); le.code = 'locked'; throw le; }
+      if (mode9 === 'unlock' && !lk9) throw new Error('This applicant is not locked.');
+      if (mode9 === 'unlock') sdata = Object.assign({}, before);
+      ['aroom', 'aphase'].forEach(function (k) { if (before[k]) sdata[k] = before[k]; else delete sdata[k]; });   // SET never moves
+      var held9 = mode9 === 'lock' ? { by: me.call, name: me.name, role: me.role, at: new Date().toISOString() } : mode9 === 'unlock' ? null : lk9 || null;
+      d._changed = (mode9 === 'lock' ? 'LOCK SET. ' : mode9 === 'unlock' ? 'UNLOCK SET. ' : lk9 && lk9.by !== me.call ? 'Override of ' + lk9.by + '\'s lock. ' : '') +
+        (Object.keys(Object.assign({}, before, sdata)).filter(function (k) { return String(before[k] || '') !== String(sdata[k] || ''); }).join(', ') || 'no changes');
+      sb.setup = (sb.setup || []).concat([{ data: sdata, by: me.call, byName: me.name, at: new Date().toISOString(), lock: held9, how: mode9 }]);
       if (sdata.sq) { sb.sq = sdata.sq; sb.sqBy = me.call + ' (' + me.role + ')'; }
       if (sdata.age) sb.age = +sdata.age;   // the age set here is the age everywhere
-      if (sdata.aroom && sdata.aphase !== 'Departed') demoClearReady(db, sb.date, sb.session, sdata.aroom);
       demoSave(db); return { ok: true };
+    }
+    if (action === 'exam.elig') {
+      var bk9 = db.bookings.filter(function (b) { return b.id === d.bookingId; })[0];
+      return { ok: true, exams: eligCalc(demoHistory(db, d), bk9 ? bk9.exams : [], d.date, d.slot, me.role) };
+    }
+    if (action === 'exam.start') {
+      db.examLog = db.examLog || [];
+      var lg = function (act, extra) {
+        db.examLog.push(Object.assign({ at: new Date().toISOString(), date: d.date, slot: d.slot, bookingId: d.bookingId || '', applicant: d.applicant,
+          exam: d.exam || '', action: act, reason: d.mode === 'review' ? 'Review Purposes Only' : 'Start ' + d.exam, explain: d.explain || '',
+          verbal: !!d.verbal, recId: d.recId || '', by: me.call, role: me.role, prev: '' }, extra || {}));
+      };
+      if (!d.applicant) throw new Error('Load an applicant first.');
+      if (d.mode === 'review') { lg('load-review'); demoSave(db); return { ok: true, review: true }; }
+      var bk8 = db.bookings.filter(function (b) { return b.id === d.bookingId; })[0];
+      var e8 = eligCalc(demoHistory(db, d), bk8 ? bk8.exams : [], d.date, d.slot, me.role)[d.exam];
+      if (!e8) throw new Error('Choose Start KT, AG or AE.');
+      if (e8.verbal && d.verbal !== true) { var ve8 = new Error('Ask the applicant whether they have studied and are prepared to pass ' + d.exam + ', and tick that they said yes.'); ve8.code = 'verbal'; throw ve8; }
+      var pv = e8.prev ? JSON.stringify({ exam: e8.prev.exam, score: e8.prev.score + '/' + e8.prev.out, time: fmtDur(e8.prev.secs), date: e8.prev.date, slot: e8.prev.slot }) : '';
+      if (!e8.ok) {
+        if (rank(me.role) < rank(e8.need)) { var oe = new Error(d.exam + ' needs an ' + e8.need + ' override: ' + e8.why + '.'); oe.code = 'eligibility'; throw oe; }
+        if (String(d.explain || '').trim().length < 10) throw new Error('Write why this exception is allowed (at least a sentence).');
+        d._action = 'override'; d._why = e8.why;
+        lg('override', { prev: pv, reason: 'Start ' + d.exam + ' (' + e8.need + ' override)' }); demoSave(db); return { ok: true, override: true, why: e8.why };
+      }
+      d._why = e8.why;
+      lg(e8.courtesy ? 'start-courtesy' : 'start', { prev: pv }); demoSave(db); return { ok: true, courtesy: !!e8.courtesy, why: e8.why };
+    }
+    if (action === 'exam.complete') {
+      demoNeed('Team Lead');
+      var as9 = d.as === 'Complete' ? 'Complete' : 'Done', bc = db.bookings.filter(function (b) { return b.id === d.bookingId; })[0];
+      var lkc = bc && bc.setup && bc.setup.length ? bc.setup[bc.setup.length - 1].lock : null;
+      if (lkc && !lockYields(lkc)) { var lce = new Error(lockedText(lkc)); lce.code = 'locked'; throw lce; }
+      var mine9 = db.results.filter(function (x) { return x.bookingId === d.bookingId && x.status !== 'Reset'; }).sort(function (a, c) { return a.started < c.started ? -1 : 1; });
+      var run9 = mine9.filter(function (x) { return x.status === 'In progress'; }), secs9 = null;
+      (run9.length ? run9 : mine9.slice(-1)).forEach(function (x) {
+        if (x.status === 'In progress') {
+          var tot = x.run ? (x.run.acc || 0) + (x.run.since ? (Date.now() - x.run.since) / 1000 : 0) : (Date.now() - new Date(x.started).getTime()) / 1000;
+          if (x.elapsed == null || (x.run && x.run.since)) x.elapsed = Math.round(tot);
+          x.run = null; x.status = 'Reported'; secs9 = x.elapsed;
+        }
+        x.doneAs = as9; x.doneBy = me.call;
+      });
+      if (bc) {
+        var dd = Object.assign({}, bc.setup && bc.setup.length ? bc.setup[bc.setup.length - 1].data : {}); dd.astatus = as9; if (dd.aphase === 'Testing') delete dd.aphase;
+        bc.setup = (bc.setup || []).concat([{ data: dd, by: me.call, byName: me.name, at: new Date().toISOString(), lock: lkc, how: 'status ' + as9 }]);
+      }
+      db.examLog = (db.examLog || []).concat([{ at: new Date().toISOString(), date: d.date, slot: d.slot, bookingId: d.bookingId, applicant: d.applicant, exam: '', action: 'complete', reason: as9, by: me.call, role: me.role, prev: secs9 != null ? 'timer stopped at ' + fmtDur(secs9) : '' }]);
+      demoSave(db); return { ok: true, as: as9, secs: secs9 };
+    }
+    if (action === 'applicant.move') {
+      if (!demoCanMove(db, d.date, d.slot)) throw new Error('Only Admin and up, or a VE whose task is ZOOM, ADMN or ASET, moves applicants between rooms.');
+      var bm = db.bookings.filter(function (b) { return b.id === d.bookingId; })[0]; if (!bm) throw new Error('Choose an applicant.');
+      var lm = bm.setup && bm.setup.length ? bm.setup[bm.setup.length - 1] : null, dm = Object.assign({}, lm ? lm.data : {});
+      if (d.room) dm.aroom = d.room; else delete dm.aroom;
+      if (d.aphase) dm.aphase = d.aphase; else if (d.room === 'WR') dm.aphase = 'Waiting'; else delete dm.aphase;
+      bm.setup = (bm.setup || []).concat([{ data: dm, by: me.call, byName: me.name, at: new Date().toISOString(), lock: lm ? lm.lock : null, how: 'move' }]);
+      (db.roomlog = db.roomlog || []).push({ at: new Date().toISOString(), bookingId: d.bookingId, room: d.aphase === 'Departed' ? '' : (d.room || ''), by: me.call });
+      if (d.room && d.aphase !== 'Departed') demoClearReady(db, d.date, d.slot, d.room);
+      demoSave(db); return { ok: true, rooms: demoRooms(db, d.date, d.slot) };
+    }
+    if (action === 'exam.records') {
+      db.corrections = db.corrections || [];
+      return { ok: true, records: db.results.filter(function (x) { return x.bookingId === d.bookingId && x.status !== 'Reset' && x.status !== 'In progress'; })
+        .sort(function (a, c) { return a.started < c.started ? -1 : 1; }).map(function (x, i) {
+          return { id: x.id, n: i + 1, exam: x.exam, secs: x.elapsed, score: x.score, out: x.out, ve: x.ve, status: x.status,
+            mayCorrect: x.ve === me.call || can('exam.correct'), corrections: db.corrections.filter(function (c) { return c.recId === x.id; }) };
+        }) };
+    }
+    if (action === 'exam.correct') {
+      var xr = db.results.filter(function (y) { return y.id === d.id; })[0];
+      if (!xr || xr.status === 'Reset') throw new Error('That exam record is not on file.');
+      if (xr.status === 'In progress') throw new Error('That exam is still in progress: finish it first.');
+      if (xr.ve !== me.call && !can('exam.correct')) throw new Error('Only the VE who submitted it, or a Team Lead and up, corrects an exam.');
+      if (String(d.reason || '').trim().length < 5) throw new Error('Write the reason for the correction.');
+      var exr = EXAMS[xr.exam], ns = d.elapsed == null || d.elapsed === '' ? xr.elapsed : Math.round(+d.elapsed), nsc = d.score == null || d.score === '' ? xr.score : Math.round(+d.score);
+      if (nsc != null && (nsc < 0 || nsc > exr.out)) throw new Error('Score out of range (0 to ' + exr.out + ').');
+      db.corrections = (db.corrections || []).concat([{ recId: xr.id, at: new Date().toISOString(), by: me.call, role: me.role, reason: d.reason,
+        oldElapsed: xr.elapsed, oldScore: xr.score, oldVe: xr.ve, newElapsed: ns, newScore: nsc }]);
+      d._was = fmtDur(xr.elapsed || 0) + ' ' + xr.score + '/' + xr.out; d._now = fmtDur(ns || 0) + ' ' + nsc + '/' + xr.out; d.applicant = xr.applicant;
+      xr.elapsed = ns; xr.score = nsc; if (xr.run) xr.run = { acc: ns, since: null };
+      demoSave(db); return { ok: true, posted: xr.postedDemo ? 'Demo: a correction would go to the ' + xr.slot + ' Telegram chat' : '' };
+    }
+    if (action === 'applicant.dispose') {
+      demoNeed('Team Lead');
+      if (!d.disposition) throw new Error('Choose a disposition.');
+      if (d.disposition === 'Other' && String(d.explain || '').trim().length < 5) throw new Error('Write what happened (required for Other).');
+      db.dispositions = (db.dispositions || []).concat([{ bookingId: d.bookingId, date: d.date, slot: d.slot, applicant: d.applicant, disposition: d.disposition,
+        explain: d.explain || '', by: me.call, byName: me.name, role: me.role, at: new Date().toISOString() }]);
+      var bd = db.bookings.filter(function (b) { return b.id === d.bookingId; })[0];
+      if (bd) {
+        var ld9 = bd.setup && bd.setup.length ? bd.setup[bd.setup.length - 1] : null, dd9 = Object.assign({}, ld9 ? ld9.data : {});
+        if (d.disposition === 'Reopened') { if (dd9.astatus === 'Finished') delete dd9.astatus; } else { dd9.astatus = 'Finished'; dd9.aphase = 'Departed'; }
+        bd.setup = (bd.setup || []).concat([{ data: dd9, by: me.call, byName: me.name, at: new Date().toISOString(), lock: ld9 ? ld9.lock : null, how: 'disposition ' + d.disposition }]);
+      }
+      if (d.disposition !== 'Reopened') (db.roomlog = db.roomlog || []).push({ at: new Date().toISOString(), bookingId: d.bookingId, room: '', by: me.call });
+      db.examLog = (db.examLog || []).concat([{ at: new Date().toISOString(), date: d.date, slot: d.slot, bookingId: d.bookingId, applicant: d.applicant, exam: '', action: 'disposition', reason: d.disposition, explain: d.explain || '', by: me.call, role: me.role, prev: '' }]);
+      demoSave(db); return { ok: true };
+    }
+    if (action === 'dispositions.list') {
+      demoNeed('Team Lead');
+      var f9 = d.from || d.date, t9b = d.to || d.date;
+      return { ok: true, list: (db.dispositions || []).filter(function (x) { return x.date >= f9 && x.date <= t9b; }) };
+    }
+    if (action === 'exam.forcestop') {
+      demoNeed('Team Lead');
+      var h9 = db.results.filter(function (x) { return x.status === 'In progress' && ((d.id && x.id === d.id) || (!d.id && x.bookingId === d.bookingId)); })
+        .sort(function (a, c) { return a.started < c.started ? 1 : -1; })[0];
+      if (!h9) throw new Error('There is no exam timer running for ' + (d.applicant || 'this applicant') + '.');
+      var t9 = h9.run ? (h9.run.acc || 0) + (h9.run.since ? (Date.now() - h9.run.since) / 1000 : 0) : (Date.now() - new Date(h9.started).getTime()) / 1000;
+      h9.elapsed = Math.round(t9); h9.run = { acc: h9.elapsed, since: null }; h9.forcedBy = me.call; h9.forcedAt = new Date().toISOString();
+      d._secs = h9.elapsed;
+      db.examLog = (db.examLog || []).concat([{ at: new Date().toISOString(), date: h9.date, slot: h9.slot, bookingId: h9.bookingId, applicant: h9.applicant, exam: h9.exam, action: 'force-stop', reason: '', by: me.call, role: me.role, prev: 'kept ' + fmtDur(h9.elapsed) + ' (VE ' + h9.ve + ')' }]);
+      demoSave(db); return { ok: true, secs: h9.elapsed, id: h9.id };
     }
     if (action === 'applicant.age') {
       var a9 = parseInt(d.age, 10);
@@ -989,7 +1234,7 @@
     }
     if (action === 'exam.timer') {
       db.results.forEach(function (r) {
-        if (r.id === d.id && r.status === 'In progress' && (r.ve === me.call || rank(me.role) >= 1)) r.run = { acc: +d.acc || 0, since: d.since || null };
+        if (r.id === d.id && r.status === 'In progress' && !r.forcedBy && (r.ve === me.call || rank(me.role) >= 1)) r.run = { acc: +d.acc || 0, since: d.since || null };
       });
       demoSave(db); return { ok: true };
     }
@@ -1066,7 +1311,9 @@
       var v = d.ve, j = db.manifest.findIndex(function (x) { return x.call === (d.originalCall || v.call); });
       if (!d.originalCall && j >= 0) throw new Error(v.call + ' is already on the manifest.');
       var keep = j >= 0 ? db.manifest[j] : { added: centralDate(), hasPin: false };
-      var self = j >= 0 && keep.call === me.call, isOL = me.role === 'Overlord';
+      var self = j >= 0 && keep.call === me.call, isOL = can('roles.manage');
+      if (me.role !== 'Overlord' && ((v.role === 'Overlord' && keep.role !== 'Overlord') || (j >= 0 && keep.role === 'Overlord' && !self)))
+        throw new Error('Only an Overlord can make or change an Overlord.');
       var deact = j >= 0 && v.status === 'Inactive' && keep.status !== 'Inactive';
       if (self && deact) throw new Error('You cannot deactivate your own account.');
       if (!isOL) {
@@ -1089,7 +1336,11 @@
       delete next.roleFollowsChats;
       if (isOL && v.roleFollowsChats === true) next.roleSetBy = '';
       else if (isOL && (v.role !== (keep.role || 'VE') || (v.roleFollowsChats === false && !keep.roleSetBy))) next.roleSetBy = me.call + ' ' + centralDate();
-      if (d.pin) next.hasPin = true;
+      if (d.pin) {
+        if (!can('ve.password')) throw new Error('Only an Overlord or Super Admin sets a VE\'s PIN by hand. Use Email New PIN, or have the VE send /pin to the bot.');
+        if (!/^\d{4,12}$/.test(String(d.pin))) throw new Error('A PIN is 4 to 12 digits.');
+        next.hasPin = true; next.pinSource = 'manual ' + me.call + ' ' + centralDate();
+      }
       if (j >= 0) db.manifest[j] = next; else db.manifest.push(next);
       demoSave(db); return { ok: true };
     }
@@ -1121,12 +1372,12 @@
     $('vp-signout').hidden = DEMO;
     var who = $('vp-who');
     who.hidden = false;
-    var cls = me.role === 'Overlord' ? 'vp-role--overlord' : me.role === 'Admin Plus' ? 'vp-role--adminplus' : me.role === 'Admin' ? 'vp-role--admin' : me.role === 'Team Lead' ? 'vp-role--lead' : '';
+    var cls = me.role === 'Overlord' ? 'vp-role--overlord' : me.role === 'Super Admin' ? 'vp-role--superadmin' : me.role === 'Admin' ? 'vp-role--admin' : me.role === 'Team Lead' ? 'vp-role--lead' : '';
     who.innerHTML = '<strong>' + esc(me.call) + '</strong> <span class="vp-role ' + cls + '">' + esc(me.role) + '</span>' +
-      (me.realRole && me.realRole !== me.role ? ' <span class="dash-tag">Overlord, viewing as ' + esc(me.role) + '</span>' : '');
+      (me.realRole && me.realRole !== me.role ? ' <span class="dash-tag">' + esc(me.realRole) + ', viewing as ' + esc(me.role) + '</span>' : '');
     // Only an Overlord gets View as (the server checks it too, and can only lower a role).
     var va = $('vp-viewas');
-    if (va) { va.hidden = DEMO || me.realRole !== 'Overlord'; $('vp-viewas-role').value = me.realRole === me.role ? '' : me.role; }
+    if (va) { va.hidden = DEMO || !can('superadmin', me.realRole); $('vp-viewas-role').value = me.realRole === me.role ? '' : me.role; }
     document.querySelectorAll('[data-demo-role]').forEach(function (b) {
       b.setAttribute('aria-pressed', String(b.getAttribute('data-demo-role') === me.role));
     });
@@ -1141,8 +1392,11 @@
     // Everyone starts as VELP (owner, 2026-12-09) until they choose another function.
     if (!myPick.get()) { myPick.set('VELP'); onMyFunc(); }
     pickLocalTz(); tick();
+    screenOptions();
+    if ($('vp-sched-dispos')) $('vp-sched-dispos').hidden = !can('disposition');
     if (typeof work !== 'undefined' && work) applyLayout();
     renderInfo(); renderMyRoom(); sessRender();
+    vetaskToday('signin');
   }
   function showSignIn(msg) {
     $('vp-app').hidden = true;
@@ -1340,8 +1594,22 @@
     var p = fmt(tz, { timeZoneName: 'short' }).formatToParts(d).filter(function (x) { return x.type === 'timeZoneName'; })[0];
     return p ? p.value : '';
   }
+  /* The pinned Room Status Bar sits below any pinned alarm banner, and table headings below the bar. */
+  var d0tick = 0;
+  function stickRooms() {
+    var top = 0;
+    ['vp-sa-alert', 'vp-tk-alert'].forEach(function (id) { var x = $(id); if (x && !x.hidden && x.offsetHeight) top += x.offsetHeight + 4; });
+    var bar = $('vp-rooms'), root = document.documentElement.style;
+    root.setProperty('--vp-stick-top', top + 'px');
+    root.setProperty('--vp-stick-under', (bar && !bar.hidden && bar.offsetHeight ? top + bar.offsetHeight : 0) + 'px');
+  }
+  window.addEventListener('resize', stickRooms);
   function tick() {
-    try { sessRender(); } catch (e) {}
+    try {
+      sessRender(); stickRooms();
+      if (me && vetaskDay && centralDate(new Date(nowMs())) !== vetaskDay) vetaskToday('day');   // the calendar day turned
+      if (me && !(d0tick++ % 15)) slotCheck();
+    } catch (e) {}
     var d = new Date(nowMs());
     var hms = function (tz) { return fmt(tz, { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).format(d); };
     var ymd = function (tz) { return fmt(tz, { year: 'numeric', month: '2-digit', day: '2-digit' }).format(d); };
@@ -1516,6 +1784,7 @@
   el.sqOther.addEventListener('change', function () { if (ws.recId) reportProgress(); });
   function exam() { return (qs('input[name="dash-exam"]:checked') || {}).value || 'KT'; }
   function syncExam() {
+    try { authRender(); } catch (e) {}
     var x = EXAMS[exam()];
     el.scoreLabel.textContent = 'Correct / ' + x.out;
     el.score.max = x.out;
@@ -1590,6 +1859,7 @@
   // BUG-03 / FR-04: a time typed by hand when the stopwatch was not used. Logged, and shown on the Board.
   if ($('dash-sw-set-form')) $('dash-sw-set-form').addEventListener('submit', function (e) {
     e.preventDefault();
+    if (!startOk()) { say(el.status, 'Choose Start ' + exam() + ' for this applicant before entering a time.', 'error'); return; }
     var input = $('dash-sw-set'), sec = parseDur();
     if (sec == null || sec <= 0) {
       input.setAttribute('aria-invalid', 'true'); input.focus();
@@ -1606,6 +1876,12 @@
     say(el.status, 'Exam time set to ' + fmtDur(sec) + '.', 'ok');
   });
   el.swToggle.addEventListener('click', function () {
+    // START only for an exam the eligibility check allowed (owner, 2026-12-15); pausing is always fine.
+    if (!ws.sw.since && !startOk()) {
+      say(el.status, el.applicant.value.trim() ? 'This load is for review only. Choose Start ' + exam() + ' first.' : 'Load an applicant first.', 'error');
+      if (el.applicant.value.trim()) { var bk = bookings.filter(function (x) { return x.id === ws.bookingId; })[0] || null; openLoadDlg(bk, exam(), true); }
+      return;
+    }
     var was = ws.sw.since ? 'Paused stopwatch' : swElapsed() > 0 ? 'Resumed stopwatch' : 'Started stopwatch';
     logEvent('stopwatch', was, (el.applicant.value.trim() || 'no name') + ' · ' + exam() + ' · ' + fmtDur(swElapsed()));
     if (ws.sw.since) { ws.sw.acc = swElapsed(); ws.sw.since = null; shareTimer(); }
@@ -1614,7 +1890,7 @@
       ws.sw.since = Date.now();
       var first = !ws.recId;
       if (first) { ws.recId = uid(); }
-      if (first || ws.reported) reportProgress(); else shareTimer();
+      if (first || ws.reported || !ws.recSent) reportProgress(); else shareTimer();
       // Timing an applicant puts them in this VE's room on the Room Status Bar.
       if (ws.bookingId) assignMe();
       // A walk-in has no booking: starting the stopwatch puts this VE on the exam's manifest.
@@ -1668,6 +1944,13 @@
     say(el.sync, 'Sending to the Team Lead…');
     var rec = outbox[0];
     (rec.drop ? call('results.drop', { id: rec.id }) : call('results.upsert', { rec: rec })).then(function (res) {
+      if (res && res.noted) {
+        // Not the official timer: the server put this time in the applicant's Exam Notes instead (owner, 2026-12-15).
+        ws.times = (ws.times || []).filter(function (t) { return t.id !== rec.id; }); if (ws.meta) ws.meta.times = ws.times.slice();
+        if (ws.recId === rec.id) { ws.reported = false; }
+        saveWs(); try { renderTimes(); loadObs(); } catch (e) {}
+        say(el.status, 'Recorded in Exam Notes, not as the official time: ' + res.noted + '. Only the TIME VE in the applicant\'s room submits the official time.', 'error');
+      }
       // Remove the record just sent, not outbox[0]: a newer version of it (or the report itself)
       // may have replaced it while it was on its way, and that one still has to go.
       outbox = outbox.filter(function (r) { return r !== rec; }); store.set(LS, 'vp-outbox', outbox);
@@ -1678,6 +1961,10 @@
       if (!$('panel-session').hidden) loadSchedule();
     }).catch(function (err) {
       flushing = false;
+      if (err && err.code === 'notstarted') {   // never started: drop it, tell the VE
+        outbox = outbox.filter(function (r) { return r.id !== rec.id; }); store.set(LS, 'vp-outbox', outbox);
+        say(el.status, err.message, 'error'); if (outbox.length) flush(); return;
+      }
       if (err && err.code === 'reset') {
         // An Admin reset this exam. Drop the stale report; the VE starts over.
         outbox = outbox.filter(function (r) { return r.id !== rec.id; }); store.set(LS, 'vp-outbox', outbox);
@@ -1696,6 +1983,8 @@
   function examStarted() { return !!(ws.sw.since || swElapsed() > 0 || el.score.value.trim() !== ''); }
   function reportProgress() {
     if (!ws.recId) return;
+    if (!startOk() && !ws.recSent) return;   // nothing is recorded until the exam is started
+    ws.recSent = true;
     queue(currentRec(ws.reported ? 'Reported' : 'In progress'));
   }
 
@@ -1705,11 +1994,12 @@
    * 10:00 or less AND scored 30 or more: Next Test turns green ("Timer"); otherwise it is
    * orange ("Ineligible") and starts nothing.
    * ------------------------------------------------------------------ */
-  var NEXT_MAX_SECS = 600, NEXT_MIN_SCORE = 30, MAX_TIMES = 3;
+  var NEXT_MAX_SECS = 600, NEXT_MIN_SCORE = 31, MAX_TIMES = 3;   // 10:00 or less and MORE than 30 (2026-12-15 courtesy rule)
   function timesHtml(t) {
     return '<ol class="vp-times vp-times--row">' + t.map(function (x, i) {
       return '<li><span class="vp-times__n">Exam ' + (i + 1) + '</span> ' + esc(x.exam || '') + ' <span class="mono">' + esc(fmtDur(x.secs)) + '</span>' +
-        (x.score != null ? ' <strong class="mono">' + esc(x.score + '/' + x.out) + '</strong>' : '') + '</li>';
+        (x.score != null ? ' <strong class="mono">' + esc(x.score + '/' + x.out) + '</strong>' : '') +
+        (x.corrected ? ' <button type="button" class="vp-corr" data-corr title="' + esc(corrText(x)) + '" aria-label="Corrected: ' + esc(corrText(x)) + '">✎</button>' : '') + '</li>';
     }).join('') + '</ol>';
   }
   function nextOk(t) { return !!t && t.secs > 0 && t.secs <= NEXT_MAX_SECS && t.score != null && t.score >= NEXT_MIN_SCORE; }
@@ -1720,7 +2010,7 @@
     list.innerHTML = t.map(function (x, i) {
       return '<li><span class="vp-times__n">Exam ' + (i + 1) + ':</span> ' + esc(x.exam) + ' <strong class="mono">' + esc(fmtDur(x.secs)) + '</strong> · ' +
         esc(x.score + '/' + x.out) + (ws.meta && ws.meta.pin ? ' <span class="vp-times__pin">PIN ' + esc(ws.meta.pin) + '</span>' : '') + '</li>';
-    }).join('');
+    }).join('') + (t.length && ws.bookingId ? '<li class="vp-times__fix"><button type="button" class="btn vp-cxbtn" data-cx-own>✎ Correct exam…</button></li>' : '');
     var last = t[t.length - 1], sentNow = ws.reported && last;
     btn.hidden = !sentNow;
     if (!sentNow) return;
@@ -1730,7 +2020,7 @@
     $('dash-next-b').textContent = ok ? 'Timer' : full ? 'Max 3 times' : 'Ineligible';
     btn.title = ok ? 'Finished in ' + fmtDur(last.secs) + ' with ' + last.score + ': start the stopwatch for the next exam'
       : full ? 'This applicant has 3 exam times, the most there can be.'
-      : 'Next Test needs 10:00 or less AND 30 or more. This exam: ' + fmtDur(last.secs) + ', ' + last.score + '.';
+      : 'Next Test needs 10:00 or less AND more than 30. This exam: ' + fmtDur(last.secs) + ', ' + last.score + '. An Admin or higher may override from Start exam….';
   }
   var NEXT_EXAM = { KT: 'AG', AG: 'AE' };   // the next element up; after Extra it stays Extra
   if ($('dash-next')) $('dash-next').addEventListener('click', function () {
@@ -1739,14 +2029,10 @@
     // Same applicant, a new exam record and a new stopwatch, running.
     var cur = exam(), nx = NEXT_EXAM[cur] && EXAMS[NEXT_EXAM[cur]] ? NEXT_EXAM[cur] : null;
     if (!nx) { var keys = Object.keys(EXAMS), i = keys.indexOf(cur); nx = keys[i + 1] || cur; }
-    qsa('input[name="dash-exam"]').forEach(function (r) { r.checked = r.value === nx; });
-    syncExam();
-    ws.recId = uid(); ws.started = new Date().toISOString(); ws.reported = false; ws.timeTyped = false;
-    ws.score = null; el.score.value = '';
-    ws.sw = { acc: 0, since: nowMs() };
-    saveWs(); swRender(); renderTimes(); reportProgress(); assignMe();
-    logEvent('next-test', 'Next Test started', el.applicant.value.trim() + ' · ' + nx + ' (exam ' + (t.length + 1) + ')');
-    say(el.status, 'Next Test: stopwatch running for exam ' + (t.length + 1) + ' (' + nx + ').', 'ok');
+    // Next Test goes through the same start checks (courtesy proceed); START begins the stopwatch.
+    logEvent('next-test', 'Next Test', el.applicant.value.trim() + ' · ' + nx + ' (exam ' + (t.length + 1) + ')');
+    var bk = bookings.filter(function (x) { return x.id === ws.bookingId; })[0] || null;
+    openLoadDlg(bk, nx, true);
   });
 
   /** SEND: post the time and score, keep the applicant loaded. Returns the copy text, or null. */
@@ -1833,7 +2119,7 @@
     if (ws.recId && !ws.reported && !examStarted()) queue({ id: ws.recId, drop: true });
     if (el.applicant.value.trim()) logEvent('new-applicant', 'Cleared for next applicant', el.applicant.value.trim());
     ws.applicant = ''; ws.score = null; ws.recId = null; ws.started = null; ws.reported = false;
-    ws.bookingId = ''; ws.scheduled = ''; ws.times = [];
+    ws.bookingId = ''; ws.scheduled = ''; ws.times = []; ws.startAuth = null; ws.recSent = false;
     setSq('');
     ws.age = null; el.age.value = '';
     ws.meta = null; ws.examSign = null;
@@ -1889,7 +2175,10 @@
     }).catch(function (err) { say(st, err.message, 'error'); });
   }
   function checkedIn() { return ws.checkedIn === el.date.value + '|' + el.slot.value; }
-  $('vp-checkin').addEventListener('click', function () { checkIn(false, true); });
+  $('vp-checkin').addEventListener('click', function () {
+    if (checkedIn()) vetaskToday('update');   // Update brings the date to today
+    checkIn(false, true);
+  });
 
   /* ------------------------------------------------------------------
    * The VE's session clock (owner, 2026-12-13): check-in time and a countdown to when the
@@ -1965,6 +2254,14 @@
   function syncLoaded() {
     if (!ws.bookingId) return;
     var b = bookings.filter(function (x) { return x.id === ws.bookingId; })[0]; if (!b) return;
+    // A Team Lead force-stopped this exam's timer, or marked it Complete / Done: stop here too, keeping the time.
+    if (ws.recId && b.recId === ws.recId && ws.sw && ws.sw.since && (b.forced || b.status === 'Done')) {
+      ws.sw = { acc: b.forced ? b.forced.secs : Math.round(swElapsed()), since: null };   // seconds
+      saveWs(); swRender();
+      say(el.status, b.forced ? 'A Team Lead (' + b.forced.by + ') stopped this timer at ' + fmtDur(b.forced.secs) + '. Enter the score and SEND.' :
+        'A Team Lead marked ' + el.applicant.value.trim() + ' ' + (b.doneLabel || 'Done') + '. The timer stopped.', 'error');
+      logEvent('stopwatch', b.forced ? 'Timer force-stopped by ' + b.forced.by : 'Timer stopped: marked ' + (b.doneLabel || 'Done'), el.applicant.value.trim());
+    }
     if (b.age != null && document.activeElement !== el.age && String(el.age.value) !== String(b.age)) {
       el.age.value = b.age; ws.age = b.age; if (ws.meta) ws.meta.age = b.age; saveWs(); renderMeta();
     }
@@ -1983,6 +2280,7 @@
     // Room on its own; the session code goes with the session name (owner, 2026-12-13).
     $('vp-myroom-rm').textContent = rm || '';
     $('vp-myroom-sname').textContent = SESSION_NAME[el.slot.value] || '';
+    if (!rooms || !bookings) return;   // start-up: the lists come with the first refresh
     var r = rooms.filter(function (x) { return x.room === rid; })[0];
     var occ = roomOccupants(), people = occ[rid] || [];
     var stTxt = !r ? '' : r.notReady ? 'NOT READY: ' + (r.notReadyWhy || '') : roomReady(r, people) ? 'READY' : r.task || (r.on || people.length ? '' : 'Off');
@@ -2038,14 +2336,24 @@
     $('vp-layout').value = ''; ws.layout = '';
     onMyFunc();
   }
+  el.myRoom.addEventListener('change', function () { try { renderRooms(); } catch (e) {} });
+  if ($('vp-my-func')) $('vp-my-func').addEventListener('change', function () { try { renderRooms(); } catch (e) {} });   // HELP reasons follow the room you are in
   if (checkedIn()) { $('vp-checkin').textContent = 'Update'; say($('vp-checkin-status'), '✓ Checked in', 'ok'); }
 
   /* The screen follows the VE's function: TIME, READ, or everyone else. */
+  /** Only the role screens a user's role reaches are offered; one they cannot use falls back to automatic. */
+  function screenOptions() {
+    qsa('#vp-layout option[data-min]').forEach(function (o) { var ok = !!me && rank(me.role) >= rank(o.getAttribute('data-min')); o.hidden = !ok; o.disabled = !ok; });
+    var cur = $('vp-layout').value;
+    if (ROLE_SCREENS[cur] && !(me && rank(me.role) >= rank(ROLE_SCREENS[cur]))) { $('vp-layout').value = ''; ws.layout = ''; saveWs(); }
+  }
   function layoutFor() {
     var o = $('vp-layout').value;
+    if (work) work.setAttribute('data-screen', ROLE_SCREENS[o] ? o : '');
+    if (ROLE_SCREENS[o]) return 'main';   // Team Lead / Admin / Super Admin / Overlord screens: the Main Room layout for now
     if (o) return o === 'main' ? 'main' : o;
     // An Overlord starts in the Main Room layout (owner, 2026-12-13): rooms, VEs and applicants at a glance.
-    if (me && me.role === 'Overlord') return 'main';
+    if (me && can('layout.main')) return 'main';   // Overlord and Super Admin
     // With several functions, reading wins over timing: the script needs the room.
     var f = funcList(myExamFunc());
     return f.indexOf('READ') >= 0 ? 'read' : f.indexOf('TIME') >= 0 ? 'time' : 'standard';
@@ -2083,6 +2391,7 @@
       $('vp-now-pin').innerHTML = m.pin ? '<span class="vp-pin__l">PIN</span> <span class="vp-pin mono">' + esc(m.pin) + '</span>' : '';
       $('vp-now-pin').hidden = !m.pin;
     }
+    try { authRender(); } catch (e) {}
     renderTimes();
     if (isYouth(el.age.value || m.age)) bits.push('<span class="vp-youth">YOUTH · ' + esc(el.age.value || m.age) + '</span>');
     if (m.callsign) bits.push('<strong class="mono">' + esc(m.callsign) + '</strong>');
@@ -2091,7 +2400,10 @@
     el.meta.innerHTML = bits.join(' <span aria-hidden="true">·</span> ');
     renderInfo();
   }
-  function renderInfo() {
+  /* A drawing error in one pane must never stop the rest of the portal from starting (2026-12-15:
+     an error here hid Session Applicants and the Room Bar for a browser with an applicant loaded). */
+  function renderInfo() { try { renderInfo0(); } catch (e) { if (window.console) console.error('renderInfo', e); } }
+  function renderInfo0() {
     renderCur(); renderPostTo();
     // Reader layout: the facts move up to the Current Applicant strip; this panel keeps the Exam Notes.
     var readL = work && work.getAttribute('data-layout') === 'read';
@@ -2115,6 +2427,16 @@
       ['Age', ageHtml(age)]
     ];
     if (m.times && m.times.length) rows.push(['Exam times', timesHtml(m.times)]);
+    // The session record: every load reason, start, override, force stop and completion (owner, 2026-12-15).
+    var lb = ws.bookingId && (bookings || []).filter(function (x) { return x.id === ws.bookingId; })[0];   // bookings is not there yet at start-up
+    var log = (lb && lb.examLog) || [];
+    if (log.length) rows.push(['Exam record', '<ol class="vp-elog">' + log.slice(-8).map(function (x) {
+      var lab = { 'load-review': 'Loaded for review', 'start': 'Start ' + x.exam, 'start-courtesy': 'Start ' + x.exam + ' (courtesy)', 'override': 'OVERRIDE: start ' + x.exam,
+        'complete': 'Marked ' + x.reason, 'force-stop': 'Force Stop Timer' }[x.action] || x.action;
+      return '<li class="vp-elog__' + esc(x.action) + '"><span class="mono">' + esc(centralClock(x.at)) + '</span> <strong>' + esc(lab) + '</strong> · ' + esc(x.by) + (x.role ? ' (' + esc(x.role) + ')' : '') +
+        (x.verbal ? ' · applicant said ready' : '') + (x.explain ? '<span class="vp-elog__why">' + esc(x.explain) + '</span>' : '') +
+        (x.prev ? '<span class="vp-elog__prev">' + esc(prevText(x.prev)) + '</span>' : '') + '</li>';
+    }).join('') + '</ol>']);
     if (m.astatus) rows.push(['Status', astatusTag(m.astatus)]);
     if (m.score) rows.push(['Score', '<strong class="mono vp-score-done">' + esc(m.score) + '</strong>']);
     body.innerHTML = '<p class="vp-info__name">' + esc(name) + (isYouth(age) ? ' <span class="vp-youth">YOUTH · ' + esc(age) + '</span>' : '') + '</p>' +
@@ -2285,6 +2607,7 @@
       if (res.stops) veStops = res.stops;
       applyStop(res.stopped || null);
       syncLoaded();
+      if (suOpen) { var so = bookings.filter(function (x) { return x.id === suOpen.id; })[0]; if (so) { suOpen = so; suLockRender(so); } }
       if (res.rooms && !stale) { rooms = res.rooms; roomsFor = el.date.value + '|' + el.slot.value; }
       // A Team Lead or Admin may enter the SQ after the VE loaded the applicant.
       if (ws.bookingId && !sqValue()) {
@@ -2321,7 +2644,7 @@
   function renderSchedule() {
     var hide = $('vp-sched-hide').checked, body = $('vp-sched-list');
     var cur = el.date.value + '|' + el.slot.value;
-    var rows = bookings.filter(function (b) { return !(hide && b.status === 'Done'); })
+    var rows = bookings.filter(function (b) { return !(hide && finished(b)); })
       .sort(function (a, c) { return a.start < c.start ? -1 : 1; });
     var keepScroll = schedWrap.scrollTop;
     if (!rows.length) {
@@ -2339,12 +2662,12 @@
       }
       if (k !== group) {
         group = k;
-        var isCur = k === cur; if (isCur) hasCur = true;
+        var isCur = b.date + '|' + vSlot(b.session) === el.date.value + '|' + vSlot(el.slot.value); if (isCur) hasCur = true;   // XA… are current with XP
         html += '<tr class="vp-group' + (isCur ? ' is-current-session' : '') + '" data-group="' + esc(k) + '"><th colspan="7" scope="rowgroup">' +
-          '<span class="vp-code-tag">' + esc(b.session) + '</span> ' + esc(SESSION_NAME[b.session] || '') +
+          '<span class="vp-code-tag">' + esc(b.session) + '</span> ' + esc(SESSION_NAME[b.session] || (/^X[A-Z]$/.test(b.session) ? 'Special' : '')) +
           (weekOpen ? '' : '') + ' <span class="vp-group__n">' + (counts[k] || 0) + ' booked</span>' +
           (isCur ? ' <span class="vp-curtag">Current session</span>' : '') +
-          ' <button type="button" class="btn vp-manif-btn" data-manifest="' + esc(k) + '" title="VE Manifest for this session">VEs ' + ((sessionVes[k] || []).length) + '</button></th></tr>';
+          ' <button type="button" class="btn vp-manif-btn" data-manifest="' + esc(k) + '" title="VE Manifest for this session">VEs ' + ((sessionVes[vKey(k)] || []).length) + '</button></th></tr>';
       }
       // Rescheduled: one flat grey row, with nothing to load, set or count down.
       if (b.status === 'Rescheduled') {
@@ -2368,11 +2691,20 @@
         ? ' <span class="vp-live" data-mine="' + (isMine ? 1 : 0) + '" data-acc="' + (b.run ? Math.round(b.run.acc || 0) : 0) + '" data-since="' + (b.run && b.run.since ? b.run.since : '') + '">' +
           '<span class="vp-live__dot" aria-hidden="true"></span><span class="vp-live__t mono">' + fmtDur(isMine ? swElapsed() : liveSec(b.run)) + '</span><span class="vp-live__s"></span></span>'
         : '';
-      var st = b.status === 'In progress' ? pill(testingLabel(b), 'progress') + live
-        : b.status === 'Done' ? pill('Done · ' + b.ve, 'verified')
+      var st = b.status === 'In progress' ? pill(testingLabel(b), 'progress') + live +
+          (b.forced ? ' <span class="vp-forced" title="Force-stopped by ' + esc(b.forced.by) + '">⏹ stopped by ' + esc(b.forced.by) + '</span>' : '')
+        : b.status === 'Done' ? pill((b.doneLabel || 'Done') + ' · ' + b.ve, 'verified')
+        // A disposition closed the active session without an exam (owner, 2026-12-15).
+        : b.status === 'Closed' ? '<span class="vp-dispo" title="' + esc((b.disposition.explain || '') + ' · by ' + b.disposition.by + ' ' + centralClock(b.disposition.at)) + '">Closed · ' + esc(b.disposition.what) + '</span>'
         : b.status === 'Pending' ? pill('Waiting for sign-up', 'pending')
+        // No exam yet but a status set in Setup (Done, No Show, Cancelled…): that is the status shown here,
+        // not "Waiting" (owner, 2026-12-15).
+        : astatusOf(b) && astatusOf(b) !== 'Testing' ? astatusPill(astatusOf(b))
         : (ts === 'due' ? pill('Not started in portal', 'fail')
         : '<span class="dash-tag">' + (b.date < centralDate() ? 'No result' : 'Waiting') + '</span>');
+      // A Setup status that says more than the pill (e.g. Done, but SET as No Show) shows under it.
+      var asx = astatusOf(b), stLabelHas = b.status === 'Done' ? (b.doneLabel || 'Done') : b.status === 'Closed' ? 'Finished' : asx;
+      var stUnder = asx && asx !== stLabelHas && !(b.status === 'Closed' && asx === 'Finished') ? astatusTag(asx) : '';
       // Load stays on every booked row, finished or not (owner, 2026-12-09); only a REPLACEMENT placeholder has nothing to load.
       // One Load button, even with several exams (owner, 2026-12-13): the Exam column already lists them.
       // It loads the first booked exam without a time yet; Exam Details can switch the element.
@@ -2381,10 +2713,10 @@
       var btns = b.status === 'Pending' ? '' :
         '<button type="button" class="btn" data-load="' + esc(b.id) + '"' + (nextEx ? ' data-exam="' + esc(nextEx) + '"' : '') + '>' + (mine ? 'Loaded' : 'Load') + '</button>';
       if (canSetup && b.status !== 'Pending') btns += ' <button type="button" class="btn vp-su-btn' + (inSetup ? ' is-on' : '') + '" data-setup="' + esc(b.id) + '" title="Pre-Load: set ' + esc(shownName) + ' up in the Setup pane">Setup</button>';
-      var where = [su && su.data.city || b.city, su && su.data.state || b.state].filter(Boolean).join(', ');
-      html += '<tr class="' + (mine ? 'is-current' : '') + (b.status === 'Done' ? ' is-done' : '') + (k === cur ? ' in-current' : '') + (inSetup ? ' is-setup' : '') + '">' +
+      var where = [su && su.data.city || b.city, [su && su.data.state || b.state, su && su.data.zip || b.zip].filter(Boolean).join(' ')].filter(Boolean).join(', ');
+      html += '<tr class="' + (mine ? 'is-current' : '') + (finished(b) ? ' is-done' : '') + (k === cur ? ' in-current' : '') + (inSetup ? ' is-setup' : '') + '">' +
         '<td data-label="Time"><span class="vp-time' + (ts ? ' vp-time--' + ts : '') + '">' + esc(centralClock(b.start)) + '</span>' +
-          (b.status === 'Done' ? '' : '<span class="vp-tminus mono" data-start="' + new Date(b.start).getTime() + '">' + tMinus(new Date(b.start).getTime()) + '</span>') +
+          (finished(b) ? '' : '<span class="vp-tminus mono" data-start="' + new Date(b.start).getTime() + '">' + tMinus(new Date(b.start).getTime()) + '</span>') +
           // The session code under the time (owner, 2026-12-13), with the booking's calendar (2026-12-15).
           codeTag(b) + '</td>' +
         // The name as it was; it still opens the session's VEs when clicked.
@@ -2402,10 +2734,14 @@
           ? '<span class="dash-tag">Shown on Load</span>'
           : '<span class="vp-frn"><span class="vp-idlbl">FRN</span> ' + esc(b.frn || '—') + '</span>' +
             '<span class="vp-pinrow"><span class="vp-idlbl">PIN</span> <span class="vp-pin vp-pin--row">' + esc(b.pin || '—') + '</span></span>') + '</td>' +
-        '<td data-label="SQ · Age · Status" class="vp-col-x">' + (b.sq ? esc(sqText(b.sq)) : '<span class="vp-sqtag is-needed">SQ Needed</span>') +
-          '<span class="vp-sub">Age ' + ageHtml(suAge) + '</span>' + astatusTag(astatusOf(b)) + '</td>' +
+        '<td data-label="SQ · Age" class="vp-col-x">' + (b.sq ? esc(sqText(b.sq)) : '<span class="vp-sqtag is-needed">SQ Needed</span>') +
+          '<span class="vp-sub">Age ' + ageHtml(suAge) + '</span></td>' +
         // Status, with each exam time listed under it (owner, 2026-12-13).
-        '<td data-label="Status" class="vp-col-s" title="' + esc(manifestText(k)) + '">' + st +
+        '<td data-label="Status" class="vp-col-s" title="' + esc(manifestText(k)) + '">' +
+          // Team Lead and up: the status opens Complete / Done / Force Stop Timer (owner, 2026-12-15).
+          (can('exam.complete') && b.status !== 'Pending' && b.status !== 'Rescheduled'
+            ? '<button type="button" class="vp-stbtn" data-stmenu="' + esc(b.id) + '" aria-haspopup="menu" title="Mark Complete or Done; Force Stop Timer">' + st + ' <span aria-hidden="true">▾</span></button>' : st) +
+          (stUnder ? '<span class="vp-stunder">' + stUnder + '</span>' : '') +
           (b.times && b.times.length ? timesHtml(b.times) : b.status === 'Done' && b.score ? '<span class="vp-score-done mono" title="Score">' + esc(b.score) + '</span>' : '') + '</td>' +
         '<td class="actions">' + btns + (btns ? ' ' : '') + notesBtn(b) + '</td></tr>';
     });
@@ -2443,7 +2779,8 @@
     e.currentTarget.textContent = weekOpen ? 'Lock to today' : 'Unlock week';
     jumpPending = true; loadSchedule();
   });
-  function loadBooking(b, examCode) {
+  function loadBooking(b, examCode, opts) {
+    opts = opts || { mode: 'review' };
     // Loading the same applicant and exam again keeps the record already started, not a second one.
     var same = ws.recId && !ws.reported && ws.bookingId === b.id && exam() === (examCode || b.exams[0]) ? { id: ws.recId, started: ws.started, sw: ws.sw } : null;
     newApplicant();
@@ -2465,10 +2802,11 @@
     el.examRoom.value = el.myRoom.value; ws.examRoom = el.myRoom.value;
     // BUG-01: Loading is the start of testing as far as the schedule is concerned, stopwatch or not.
     if (same) { ws.recId = same.id; ws.started = same.started; ws.sw = same.sw; }
-    else { ws.recId = uid(); ws.started = new Date().toISOString(); }
+    else { ws.recId = uid(); ws.started = new Date().toISOString(); ws.recSent = false; ws.startAuth = null; }
+    // Loading is not starting (owner, 2026-12-15): nothing goes on the exam record until START.
     syncExam(); saveWs(); renderMeta(); renderSchedule(); loadObs(); assignMe(true); applyLayout();
-    reportProgress();
-    logEvent('load', 'Loaded applicant', b.name + ' · ' + x + ' · ' + sessionLabel(b.session) + ' ' + centralClock(b.start));
+    logEvent('load', 'Loaded applicant', b.name + ' · ' + (opts.mode === 'review' ? 'Review Purposes Only' : 'Start ' + x) + ' · ' + sessionLabel(b.session) + ' ' + centralClock(b.start));
+    sendStart(b, x, opts);
     if (b.frn === undefined && b.pin === undefined && b.id && !b.replacement) {
       // A VE: the FRN and PIN come only for the applicant being examined.
       call('exam.ids', { bookingId: b.id, applicant: b.name }).then(function (res) {
@@ -2476,9 +2814,96 @@
         ws.meta.frn = res.frn; ws.meta.pin = res.pin; saveWs(); renderMeta();
       }).catch(function (err) { say(el.status, 'FRN and PIN: ' + err.message, 'error'); });
     }
-    say(el.status, 'Loaded ' + b.name + ', ' + x + ' ' + EXAMS[x].name + ', ' + sessionLabel(b.session) + '.' +
-      (b.exams.length > 1 ? ' Booked for ' + b.exams.join(', ') + ': save each element as its own exam.' : ''), 'ok');
   }
+  /*
+   * Load reason and Start (owner, 2026-12-15). The dialog lists Review Purposes Only and Start KT / AG /
+   * AE with what the eligibility rules say for each; the server checks it all again (exam.start).
+   */
+  var ld = null;
+  function startOk() { return !!(ws.startAuth && ws.recId && ws.startAuth.recId === ws.recId && ws.startAuth.exam === exam()); }
+  function openLoadDlg(b, examCode, startOnly) {
+    var name = b ? (function () { var su = suLatest(b); return (su && suName(su.data)) || b.name; })() : el.applicant.value.trim();
+    if (!name) { say(el.status, 'Enter the applicant name first.', 'error'); return; }
+    ld = { b: b, name: name, startOnly: !!startOnly, preset: examCode || (b && b.exams[0]) || exam(), elig: null };
+    $('vp-ld-h').textContent = (startOnly ? 'Start an exam: ' : 'Load ') + name;
+    $('vp-ld-sub').textContent = b ? 'Booked for ' + (b.exams.join(' + ') || '—') + ' · ' + sessionLabel(b.session) + ' ' + centralClock(b.start) : 'Walk-in (no booking)';
+    $('vp-ld-go').textContent = startOnly ? 'Authorize start' : 'Load';
+    $('vp-ld-list').innerHTML = '<p class="vp-empty">Checking eligibility…</p>';
+    $('vp-ld-msg').textContent = ''; $('vp-ld-explain').value = ''; $('vp-ld-verbal').checked = false;
+    $('vp-ld-verbal-row').hidden = true; $('vp-ld-explain-row').hidden = true;
+    $('vp-ld-dlg').hidden = false;
+    call('exam.elig', { bookingId: b ? b.id : '', applicant: name, date: b ? b.date : el.date.value, slot: b ? b.session : el.slot.value })
+      .then(function (res) { if (!ld) return; ld.elig = res.exams; ldRender(); })
+      .catch(function (err) { $('vp-ld-list').innerHTML = '<p class="dash-status is-error">' + esc(err.message) + '</p>'; });
+  }
+  function ldRender() {
+    var e = ld.elig, rows = [];
+    if (!ld.startOnly) rows.push('<label class="vp-ld__opt"><input type="radio" name="vp-ld-why" value="review"> <strong>Review Purposes Only</strong>' +
+      '<span class="vp-ld__why">No timer, not an attempt, no change to history.</span></label>');
+    ['KT', 'AG', 'AE'].forEach(function (k) {
+      var x = e[k], dis = !x.ok && !x.canOverride;
+      rows.push('<label class="vp-ld__opt' + (x.ok ? ' is-ok' : x.canOverride ? ' is-ovr' : ' is-no') + '"><input type="radio" name="vp-ld-why" value="' + k + '"' + (dis ? ' disabled' : '') + '> ' +
+        '<strong>Start ' + k + '</strong> <span class="vp-ld__badge">' + (x.ok ? (x.courtesy ? '✓ courtesy' : '✓ eligible') : x.canOverride ? '⚠ ' + esc(x.need) + ' override' : '✗ needs ' + esc(x.need)) + '</span>' +
+        '<span class="vp-ld__why">' + esc(x.why) + '</span></label>');
+    });
+    $('vp-ld-list').innerHTML = rows.join('');
+    var pick = e[ld.preset] && e[ld.preset].ok ? ld.preset : ld.startOnly ? (['KT', 'AG', 'AE'].filter(function (k) { return e[k].ok; })[0] || '') : 'review';
+    var r = document.querySelector('input[name="vp-ld-why"][value="' + pick + '"]'); if (r) r.checked = true;
+    ldSync();
+  }
+  function ldPick() { var r = document.querySelector('input[name="vp-ld-why"]:checked'); return r ? r.value : ''; }
+  function ldSync() {
+    var k = ldPick(), x = ld && ld.elig && ld.elig[k];
+    $('vp-ld-verbal-row').hidden = !(x && x.verbal);
+    $('vp-ld-verbal-exam').textContent = k;
+    $('vp-ld-explain-row').hidden = !(x && !x.ok);
+  }
+  if ($('vp-ld-list')) $('vp-ld-list').addEventListener('change', ldSync);
+  if ($('vp-ld-cancel')) $('vp-ld-cancel').addEventListener('click', function () { $('vp-ld-dlg').hidden = true; ld = null; });
+  if ($('vp-ld-form')) $('vp-ld-form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    if (!ld || !ld.elig) return;
+    var k = ldPick(), x = ld.elig[k], msg = $('vp-ld-msg');
+    if (!k) { msg.textContent = 'Choose why you are loading.'; return; }
+    var opts = { mode: k === 'review' ? 'review' : 'start', verbal: $('vp-ld-verbal').checked, explain: $('vp-ld-explain').value.trim() };
+    if (x && x.verbal && !opts.verbal) { msg.textContent = 'Ask the applicant first, and tick that they said yes.'; return; }
+    if (x && !x.ok && opts.explain.length < 10) { msg.textContent = 'Write why this exception is allowed.'; $('vp-ld-explain').focus(); return; }
+    $('vp-ld-dlg').hidden = true;
+    var st = ld; ld = null;
+    if (st.startOnly) {
+      // Same applicant: a new exam record unless this one has not gone to the server yet.
+      if (!ws.recId || ws.recSent || ws.reported) { ws.recId = uid(); ws.recSent = false; ws.reported = false; ws.started = new Date().toISOString(); ws.sw = { acc: 0, since: null }; ws.score = null; el.score.value = ''; }
+      qsa('input[name="dash-exam"]').forEach(function (r) { r.checked = r.value === k; });
+      syncExam(); saveWs(); swRender();
+      sendStart(st.b, k, opts);
+    } else loadBooking(st.b, k === 'review' ? st.preset : k, opts);
+  });
+  function sendStart(b, x, opts) {
+    var name = el.applicant.value.trim();
+    ws.startAuth = null; saveWs(); authRender();
+    call('exam.start', { mode: opts.mode, exam: opts.mode === 'review' ? '' : x, recId: ws.recId, bookingId: b ? b.id : '', applicant: name,
+      date: b ? b.date : el.date.value, slot: b ? b.session : el.slot.value, verbal: !!opts.verbal, explain: opts.explain || '' }).then(function (res) {
+      if (opts.mode === 'review') {
+        say(el.status, 'Loaded ' + name + ' for review. Nothing is timed or recorded as an attempt. Choose Start exam… when the exam begins.', 'ok');
+      } else {
+        ws.startAuth = { recId: ws.recId, exam: x, override: !!res.override, courtesy: !!res.courtesy, why: res.why || '' }; saveWs();
+        say(el.status, (res.override ? 'OVERRIDE recorded. ' : res.courtesy ? 'Courtesy proceed. ' : '') + name + ' may start ' + x + '. Press START when the exam begins.', 'ok');
+      }
+      authRender(); renderSchedule();
+      loadSchedule().then(renderInfo).catch(function () {});   // the Exam record shows the new line
+    }).catch(function (err) { authRender(); say(el.status, err.message, 'error'); });
+  }
+  function authRender() {
+    var a = $('dash-auth'); if (!a) return;
+    var on = startOk(), loaded = !!el.applicant.value.trim();
+    a.textContent = !loaded ? '' : on ? 'Start ' + ws.startAuth.exam + ' allowed' + (ws.startAuth.override ? ' (override)' : ws.startAuth.courtesy ? ' (courtesy)' : '') : 'Loaded for review: not started';
+    a.className = 'vp-auth' + (on ? ' is-ok' : loaded ? ' is-review' : '');
+    $('dash-startdlg').hidden = !loaded || (on && !ws.reported);
+  }
+  if ($('dash-startdlg')) $('dash-startdlg').addEventListener('click', function () {
+    var b = bookings.filter(function (x) { return x.id === ws.bookingId; })[0] || null;
+    openLoadDlg(b, exam(), true);
+  });
   $('vp-sched-list').addEventListener('click', function (e) {
     var nb = e.target.closest('[data-notes]');
     if (nb) { openNotes(bookings.filter(function (x) { return x.id === nb.getAttribute('data-notes'); })[0]); return; }
@@ -2490,8 +2915,9 @@
     if (b.status === 'In progress' && b.ve !== me.call) checks.push('<p>' + esc(b.ve) + ' already has ' + esc(b.name) + ' in progress.</p>');
     if (b.status === 'Done') checks.push('<p>' + esc(b.name) + ' is already done' + (b.ve ? ' (' + esc(b.ve) + ')' : '') + '. Loading starts another exam record; the finished one stays as it is.</p>');
     if (b.date !== centralDate()) checks.push('<p>' + esc(b.name) + ' is booked for ' + esc(dayLabel(b.date, true)) + ', not today.</p>');
-    if (!checks.length) { loadBooking(b, examCode); return; }
-    ask('Load ' + b.name + '?', checks.join(''), 'Load Applicant').then(function (ok) { if (ok) loadBooking(b, examCode); });
+    // Every load says why (owner, 2026-12-15): the dialog asks, after any warnings.
+    if (!checks.length) { openLoadDlg(b, examCode, false); return; }
+    ask('Load ' + b.name + '?', checks.join(''), 'Continue').then(function (ok) { if (ok) openLoadDlg(b, examCode, false); });
   });
 
   /* ======================================== Main Room Setup (Pre-Load) */
@@ -2521,6 +2947,7 @@
   /** What the booking sheet says, as the first value of each field. */
   function suBase(b) {
     return Object.assign(splitName(b.name), { callsign: (b.callsign || '').toUpperCase(), city: b.city || '', state: b.state || '',
+      zip: b.zip || '', street: b.street || '',   // from the booking sheet (owner, 2026-12-15: ZIPs were not coming in)
       phone: b.phone || '', email: b.email || '', sq: b.sq || '', age: b.age > 0 ? String(b.age) : '' });
   }
   /** Each value a field has had, oldest first: the booking, then every SET that changed it. */
@@ -2602,6 +3029,7 @@
     suHeader();
   }
   function suFill(b) {
+    try { suLockRender(b); moveRender(); } catch (e) {}
     var su = suLatest(b), d = Object.assign({}, suBase(b), { origin: 'D', code: 'F', vec: 'ARRL', astatus: 'Scheduled' }, su ? su.data : {});
     // A finished exam starts clear: no room, no Mode, Setup Status back to F, not Testing.
     if (b.status === 'Done') { d.aroom = ''; d.aphase = ''; d.code = 'F'; if (d.astatus === 'Testing') d.astatus = 'Scheduled'; }
@@ -2660,7 +3088,7 @@
   // Only in the Main Room layout: Team Leads and above hear the alarms; the 10-minute
   // Observation alarm and its banner reach everyone in that layout. An Overlord's alarms
   // last 1 second, and their Silence All leaves only the flashing.
-  var TK_CLOSED = ['Cancelled', 'Rescheduled', 'Duplicate', 'Dismissed', 'Terminated', 'No Show'];
+  var TK_CLOSED = ['Cancelled', 'Rescheduled', 'Duplicate', 'Dismissed', 'Terminated', 'No Show', 'Complete', 'Done', 'Finished'];
   var TK_GROUP = { obs: 0, wr: 1, ts: 2, setup: 3, other: 4 };
   var tkRows = [];
   ws.tkFired = ws.tkFired || {};
@@ -2675,7 +3103,7 @@
   function tkMain() { return !!(HAS_TRACK && work && work.getAttribute('data-layout') === 'main'); }
   function tkLead() { return !!(me && rank(me.role) >= 1 && tkMain()); }
   function tkOn() { return !!(me && tkMain()); }
-  function tkOverlord() { return !!(me && me.role === 'Overlord'); }
+  function tkOverlord() { return can('alarm.brief'); }
   /** When the applicant went into their current Room and Mode: the first SET of that run. */
   function tkSince(b) {
     var l = b.setup || [], cur = suLatest(b), at = cur.at;
@@ -2691,7 +3119,7 @@
     var day = el.date.value;
     tkRows = bookings.filter(function (b) {
       var su = suLatest(b);
-      if (!su || b.date !== day || b.status === 'Done' || b.status === 'Pending') return false;
+      if (!su || b.date !== day || finished(b) || b.status === 'Pending') return false;
       return (su.data.aroom || su.data.aphase) && su.data.aphase !== 'Departed' && TK_CLOSED.indexOf(su.data.astatus) < 0;
     }).map(function (b) {
       var su = suLatest(b);
@@ -2948,8 +3376,8 @@
   function roomOccupants() {
     var occ = {};
     bookings.forEach(function (b) {
-      if (b.date !== el.date.value || b.status === 'Done' || b.status === 'Pending' || !b.where || !b.where.room) return;
-      if (el.slot.value && b.session && b.session !== el.slot.value) return;   // rooms belong to the session shown
+      if (b.date !== el.date.value || finished(b) || b.status === 'Pending' || !b.where || !b.where.room) return;
+      if (el.slot.value && b.session && vSlot(b.session) !== vSlot(el.slot.value)) return;   // rooms belong to the session shown (XA… count as XP)
       (occ[b.where.room] = occ[b.where.room] || []).push(b);
     });
     return occ;
@@ -2971,14 +3399,18 @@
         // READY: rapid yellow flash while marked READY, Testing or Tech Support, and empty.
         (roomReady(r, people) ? ' is-ready' : '') +
         // NOT READY (owner, 2026-12-13): maroon with the reason; it outranks READY.
-        (r.notReady && on ? ' is-notready' : '');
+        (r.notReady && on ? ' is-notready' : '') +
+        // HELP NEEDED (owner, 2026-12-15): a red/yellow flashing border on top of whatever the room shows.
+        (r.help ? ' is-help' : '');
       var label = r.room + (r.task && on ? ' - ' + r.task : '');   // off: just the room
       var title = label + (on ? '' : ' (off)') + (people.length ? ': ' + names.join(', ') : r.task ? ' (available)' : '') +
         (roomReady(r, people) ? ', READY (' + (r.readyBy || '') + ')' : '') +
         (r.notReady && on ? ', NOT READY: ' + (r.notReadyWhy || '') + ' (' + (r.notReadyBy || '') + ')' : '') +
+        (r.help ? ', HELP NEEDED (' + (r.helpBy || '') + ')' + (helpWhyFor(r) ? ': ' + helpWhyFor(r) : '') : '') +
         (lead ? '. Tap to turn ' + (on ? 'off' : 'on') + '; ▾ for its task.' : '');
       return '<div class="' + cls + '" title="' + esc(title) + '">' +
         '<button type="button" class="vp-room__main" data-room="' + r.room + '"' + (lead ? '' : ' tabindex="-1"') + ' aria-pressed="' + on + '">' +
+          (r.help ? '<span class="vp-room__help">HELP</span>' + (helpWhyFor(r) ? '<span class="vp-room__helpwhy">' + esc(helpWhyFor(r)) + '</span>' : '') : '') +
           '<span class="vp-room__id">' + esc(label) + '</span>' +
           (r.notReady && on ? '<span class="vp-room__why">NOT READY: ' + esc(r.notReadyWhy || '') + '</span>' :
             roomReady(r, people) ? '<span class="vp-room__rdy">READY</span>' : '') +
@@ -2986,7 +3418,7 @@
         '</button>' +
         (r.notReady && on && lead ? '<button type="button" class="vp-room__more vp-room__unready" data-room-nrclear="' + r.room + '" title="Clear NOT READY for ' + r.room + '" aria-label="Clear NOT READY for ' + r.room + '">✕</button>' : '') +
         (roomReady(r, people) && lead ? '<button type="button" class="vp-room__more vp-room__unready" data-room-unready="' + r.room + '" title="Turn READY off for ' + r.room + '" aria-label="Turn READY off for ' + r.room + '">✕</button>' : '') +
-        (lead ? '<button type="button" class="vp-room__more" data-room-menu="' + r.room + '" aria-label="' + r.room + ' task" aria-haspopup="menu">▾</button>' : '') +
+        (can('room.help') ? '<button type="button" class="vp-room__more" data-room-menu="' + r.room + '" aria-label="' + r.room + (lead ? ' task and HELP' : ' HELP') + '" aria-haspopup="menu">▾</button>' : '') +
         '</div>';
     }).join('');
     // Names get two lines; a room whose names still do not fit gets a third.
@@ -2994,8 +3426,8 @@
     renderReady(occ);
   }
   var READY_TASKS = ['Testing', 'Tech Support'];
-  /** Admin Plus and Overlord run the Room Status Bar (owner, 2026-12-12). */
-  function roomBoss() { return !!(me && rank(me.role) >= ROLES.indexOf('Admin Plus')); }
+  /** Super Admin and Overlord run the Room Status Bar (owner, 2026-12-12). */
+  function roomBoss() { return can('rooms.set'); }
   function roomReady(r, people) { return !!(r.ready && !r.notReady && r.on && READY_TASKS.indexOf(r.task) >= 0 && !(people || []).length); }
   /** My Session's READY button, and READY beside the room in Setup's Room list. */
   function renderReady(occ) {
@@ -3004,16 +3436,26 @@
     var mine = /^RM\d{1,2}$/.test(el.myRoom.value) ? 'R' + el.myRoom.value.slice(2) : '';
     var r = rooms.filter(function (x) { return x.room === mine; })[0];
     var ready = !!(r && roomReady(r, occ[mine]));
-    var can = !!(r && checkedIn() && r.on && READY_TASKS.indexOf(r.task) >= 0 && !(occ[mine] || []).length);
+    var canReady = !!(r && checkedIn() && r.on && READY_TASKS.indexOf(r.task) >= 0 && !(occ[mine] || []).length);
     btn.textContent = ready ? 'READY ' + mine + ' ✓' : 'READY ' + (mine || '');
     setToggle(btn, ready);
-    btn.disabled = !can;
+    btn.disabled = !canReady;
     btn.classList.toggle('is-ready', ready);
     btn.title = ready ? mine + ' is READY (' + (r.readyBy || '') + '). Press again to mark it READY again; an Overlord turns it off.'
       : !checkedIn() ? 'Check in to your room first.'
-      : !r || !r.on || READY_TASKS.indexOf(r.task) < 0 ? mine + ' must be set to Testing or Tech Support (by an Overlord or Admin Plus) before it can be READY.'
+      : !r || !r.on || READY_TASKS.indexOf(r.task) < 0 ? mine + ' must be set to Testing or Tech Support (by an Overlord or Super Admin) before it can be READY.'
       : r.notReady ? mine + ' is NOT READY (' + (r.notReadyWhy || '') + '). Press READY when the room is back.'
       : (occ[mine] || []).length ? mine + ' has an applicant in it.' : 'Mark ' + mine + ' READY for an applicant.';
+    try { moveRender(); } catch (e) {}
+    var hb = $('vp-help');
+    if (hb) {
+      var hOn = !!(r && r.help);
+      hb.hidden = !can('room.help');
+      hb.disabled = !mine;
+      setToggle(hb, hOn); hb.classList.toggle('is-help', hOn);
+      hb.textContent = hOn ? 'HELP ✓' : 'HELP';
+      hb.title = !mine ? 'Choose your room first.' : hOn ? mine + ' needs help (' + (r.helpBy || '') + '). Press to clear it.' : 'Call for help in ' + mine + ': its border flashes red and yellow until cleared.';
+    }
     var nb = $('vp-notready'), nr = !!(r && r.notReady);
     if (nb) {   // the page in service before 2026-12-13 has no NOT READY
       nb.disabled = !(mine && checkedIn());
@@ -3041,6 +3483,48 @@
       say($('vp-checkin-status'), ready ? '✓ ' + room + ' is READY' : room + ' READY off', ready ? 'ok' : '');
     }).catch(function (err) { Object.assign(r, before); renderRooms(); say($('vp-checkin-status'), err.message, 'error'); });
   }
+  /**
+   * Who reads a HELP reason (owner, 2026-12-15): the VEs in that room, Team Lead and up, any VE in
+   * Room 0, and anyone whose VE task is ADMN, ZOOM or ASET (Code.gs helpFor_ sends it only to them).
+   */
+  function helpWhyFor(r) {
+    if (!r.help || !r.helpWhy) return '';
+    var mine = myRoomId(), task = funcList(myPick ? myPick.get() : '').some(function (f) { return f === 'ADMN' || f === 'ZOOM' || f === 'ASET'; });
+    return can('lead') || task || mine === 'R0' || mine === r.room ? r.helpWhy : '';
+  }
+  /** HELP NEEDED on a room (Team Lead and up), with a reason; or cleared. It changes nothing else about the room. */
+  function setHelp(room, on) {
+    if (on) {   // a reason is required
+      $('vp-help-room').textContent = room; $('vp-help-why').value = ''; $('vp-help-msg').textContent = '';
+      $('vp-help-dlg').setAttribute('data-room', room); $('vp-help-dlg').hidden = false; $('vp-help-why').focus();
+      return;
+    }
+    sendHelp(room, false, '');
+  }
+  if ($('vp-help-cancel')) $('vp-help-cancel').addEventListener('click', function () { $('vp-help-dlg').hidden = true; });
+  qsa('[data-help-pick]').forEach(function (b) { b.addEventListener('click', function () { $('vp-help-why').value = b.getAttribute('data-help-pick'); $('vp-help-why').focus(); }); });
+  if ($('vp-help-form')) $('vp-help-form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var why = $('vp-help-why').value.trim();
+    if (!why) { $('vp-help-msg').textContent = 'Say what help is needed.'; $('vp-help-why').focus(); return; }
+    $('vp-help-dlg').hidden = true;
+    sendHelp($('vp-help-dlg').getAttribute('data-room'), true, why);
+  });
+  function sendHelp(room, on, why) {
+    var r = rooms.filter(function (x) { return x.room === room; })[0]; if (!r) return;
+    var before = Object.assign({}, r);
+    Object.assign(r, { help: on, helpBy: on ? me.call : '', helpWhy: on ? why : '' });
+    roomsTouched(); renderRooms();
+    roomsSend('rooms.help', { date: el.date.value, slot: el.slot.value, room: room, on: on, why: why }).then(function (res) {
+      if (res.rooms) { rooms = res.rooms; renderRooms(); }
+      say($('vp-checkin-status'), on ? 'HELP NEEDED in ' + room + '.' : 'HELP cleared in ' + room + '.', on ? 'error' : 'ok');
+    }).catch(function (err) { Object.assign(r, before); renderRooms(); say($('vp-checkin-status'), err.message, 'error'); });
+  }
+  if ($('vp-help')) $('vp-help').addEventListener('click', function () {
+    var room = myRoomId(); if (!room) { say($('vp-checkin-status'), 'Choose your room first.', 'error'); return; }
+    var r = rooms.filter(function (x) { return x.room === room; })[0];
+    setHelp(room, !(r && r.help));
+  });
   /** NOT READY with its reason (on), or cleared (off). */
   function setNotReady(room, on, why) {
     var r = rooms.filter(function (x) { return x.room === room; })[0]; if (!r) return;
@@ -3098,16 +3582,18 @@
   });
   function roomMenu(btn) {
     var room = btn.getAttribute('data-room-menu'), r = rooms.filter(function (x) { return x.room === room; })[0], m = $('vp-rooms-menu');
-    var admin = roomBoss(), people = me.role === 'Overlord' ? roomOccupants()[room] || [] : [];   // only an Overlord takes someone out
+    var admin = roomBoss(), people = canMoveHere() ? roomOccupants()[room] || [] : [];   // whoever may MOVE takes someone out
     var opt = function (task, label, ok) {
-      return '<button type="button" role="menuitemradio" aria-checked="' + (r.task === task) + '" data-room-task="' + esc(task) + '"' + (ok ? '' : ' disabled title="Only an Admin Plus or Overlord sets the indicators"') + '>' +
+      return '<button type="button" role="menuitemradio" aria-checked="' + (r.task === task) + '" data-room-task="' + esc(task) + '"' + (ok ? '' : ' disabled title="Only an Super Admin or Overlord sets the indicators"') + '>' +
         (r.task === task ? '✓ ' : '') + label + '</button>';
     };
-    m.innerHTML = '<p class="vp-rooms-menu__h">' + room + '</p>' +
-      opt('', 'No task', r.task !== 'Observation' || admin) + opt('Observation', 'Observation', admin) + opt('Setup', 'Setup', true) +
-      opt('Tech Support', 'Tech Support', true) + opt('Testing', 'Testing', true) + opt('Reserved', 'Reserved', true) +
-      (r.ready ? '<button type="button" role="menuitem" data-room-menu-unready>Turn off READY</button>' : '') +
-      (r.notReady ? '<button type="button" role="menuitem" data-room-menu-nrclear>Clear NOT READY (' + esc(r.notReadyWhy || '') + ')</button>' : '') +
+    var help = can('room.help') ? '<button type="button" role="menuitem" class="vp-menu-help" data-room-menu-help="' + (r.help ? '' : '1') + '">' +
+      (r.help ? 'Clear HELP NEEDED (' + esc(r.helpBy || '') + ')' : '🚨 HELP NEEDED in ' + room) + '</button>' : '';
+    m.innerHTML = '<p class="vp-rooms-menu__h">' + room + '</p>' + help +
+      (admin ? opt('', 'No task', r.task !== 'Observation' || admin) + opt('Observation', 'Observation', admin) + opt('Setup', 'Setup', true) +
+        opt('Tech Support', 'Tech Support', true) + opt('Testing', 'Testing', true) + opt('Reserved', 'Reserved', true) : '') +
+      (r.ready && admin ? '<button type="button" role="menuitem" data-room-menu-unready>Turn off READY</button>' : '') +
+      (r.notReady && admin ? '<button type="button" role="menuitem" data-room-menu-nrclear>Clear NOT READY (' + esc(r.notReadyWhy || '') + ')</button>' : '') +
       people.map(function (b) {
         var s = suLatest(b), nm = (s && suName(s.data)) || b.name;
         return '<button type="button" role="menuitem" data-room-out="' + esc(b.id) + '">Take ' + esc(nm) + ' out of ' + room + '</button>';
@@ -3129,6 +3615,8 @@
     }
     if (e.target.closest('[data-room-menu-unready]')) { setReady(room, false); m.hidden = true; return; }
     if (e.target.closest('[data-room-menu-nrclear]')) { setNotReady(room, false, ''); m.hidden = true; return; }
+    var hm = e.target.closest('[data-room-menu-help]');
+    if (hm) { setHelp(room, !!hm.getAttribute('data-room-menu-help')); m.hidden = true; return; }
     var o = e.target.closest('[data-room-out]');
     if (o) {
       var b = bookings.filter(function (x) { return x.id === o.getAttribute('data-room-out'); })[0]; m.hidden = true; if (!b) return;
@@ -3152,10 +3640,10 @@
   /* ================================================ Session Alarm */
   // Session Alarm (owner, 2026-12-11; join bell at 30 min, 11:36 AM), per computer: 45 minutes before an exam session
   // starts, a loud alarm and the spoken announcement "PARC Exam Session starting soon",
-  // repeating until silenced (at most 2 minutes); at the session join time, 30 minutes
+  // played twice (2026-12-15; it used to repeat for up to 2 minutes); at the session join time, 30 minutes
   // before the start, a bell. The start is the first booked exam in the session, as on
   // the scheduler. A VE whose function includes ZOOM always has it on and cannot silence it.
-  var SA_WARN = 45, SA_JOIN = 30, saActive = null, saNext = 0, SA_LOW = 0.05;
+  var SA_WARN = 45, SA_JOIN = 30, saActive = null, saNext = 0, SA_LOW = 0.05, SA_PLAYS = 2;
   var HAS_SA = !!$('vp-sa-toggle');   // the page in service before 2026-12-11 has no Session Alarm
   function saZoom() { return funcList(myExamFunc()).indexOf('ZOOM') >= 0 || funcList(myPick ? myPick.get() : '').indexOf('ZOOM') >= 0; }
   function saOn() { return !!(HAS_SA && me && (settings.saOn || saZoom())); }
@@ -3198,7 +3686,11 @@
     });
     if (saActive) {
       if (Date.now() > saActive.until) saStop();
-      else if (saActive.kind === 'warn' && Date.now() >= saNext) { saPlay('warn'); saNext = Date.now() + 9000; }
+      // The 45-minute alarm sounds and announces, then repeats once: two times, then it stops (owner, 2026-12-15).
+      else if (saActive.kind === 'warn' && Date.now() >= saNext && (saActive.plays || 0) < SA_PLAYS) {
+        saActive.plays = (saActive.plays || 0) + 1; saPlay('warn'); saNext = Date.now() + 9000;
+        if (saActive.plays >= SA_PLAYS) saActive.until = Date.now() + 9000;   // let the second announcement finish
+      }
     }
   }
   function saStart(kind, slot, start) {
@@ -3324,8 +3816,22 @@
     if ($('vp-su-handiham').checked) $('vp-su-handi').focus(); else $('vp-su-handi').value = '';
   });
   $('vp-su-form').addEventListener('change', function () { suDirty = true; });
-  $('vp-su-form').addEventListener('submit', function (e) {
-    e.preventDefault();
+  $('vp-su-form').addEventListener('submit', function (e) { e.preventDefault(); suSend('set'); });
+  if ($('vp-su-lock')) $('vp-su-lock').addEventListener('click', function () { suSend('lock'); });
+  if ($('vp-su-unlock')) $('vp-su-unlock').addEventListener('click', function () { suSend('unlock'); });
+  /** The lock on the applicant in the Setup pane: buttons and the line beside them. */
+  function suLockRender(b) {
+    var su = b && suLatest(b), lk = su && su.lock, info = $('vp-su-lockinfo');
+    var mine = !lk || lockYields(lk);
+    $('vp-su-lock').hidden = !can('setup.lock') || (lk && !mine);
+    $('vp-su-lock').textContent = lk ? '🔒 LOCK SET (keep locked)' : '🔒 LOCK SET';
+    $('vp-su-unlock').hidden = !lk || !mine || !can('setup.lock');
+    $('vp-su-set').disabled = !!(lk && !mine);
+    info.hidden = !lk;
+    info.textContent = lk ? '🔒 Locked by ' + (lk.name || lk.by) + ' (' + lk.by + ', ' + lk.role + ')' + (lk.at ? ' at ' + centralClock(lk.at) : '') + (mine ? '' : ': you cannot change it') : '';
+    info.classList.toggle('is-blocked', !!(lk && !mine));
+  }
+  function suSend(mode) {
     var b = suOpen; if (!b) return;
     var d = suData(), st = $('vp-su-status');
     if ($('vp-su-sq').value === 'OTHER' && !d.sq) { $('vp-su-sqother').focus(); say(st, 'Enter where they heard of PARC, or choose another SQ.', 'error'); return; }
@@ -3333,17 +3839,22 @@
     if (d.age && !/^\d{1,3}$/.test(d.age)) { $('vp-su-age').focus(); say(st, 'Age must be a number.', 'error'); return; }
     if (!d.first && !d.last) { $('vp-su-first').focus(); say(st, 'The name cannot be empty.', 'error'); return; }
     if (d.callsign && !/^[A-Z0-9]{3,8}$/.test(d.callsign)) { $('vp-su-callsign').focus(); say(st, 'A call sign is 3 to 8 letters and numbers.', 'error'); return; }
-    var btn = $('vp-su-set'); btn.disabled = true; say(st, 'Setting…');
-    roomsSend('setup.set', { bookingId: b.id, date: b.date, slot: b.session, applicant: suName(d), data: d }).then(function () {
+    var btn = $('vp-su-set'); btn.disabled = true; say(st, mode === 'lock' ? 'Setting and locking…' : mode === 'unlock' ? 'Unlocking…' : 'Setting…');
+    roomsSend('setup.set', { bookingId: b.id, date: b.date, slot: b.session, applicant: suName(d), data: d, mode: mode }).then(function () {
       btn.disabled = false; roomsTouched();
+      say(st, mode === 'lock' ? 'SET and locked.' : mode === 'unlock' ? 'Unlocked.' : 'SET.', 'ok');
       return loadSchedule();
     }).then(function () {
       var nb = bookings.filter(function (x) { return x.id === b.id; })[0];
-      if (nb) { suOpen = nb; suFill(nb); suWas(); }
+      if (nb) { suOpen = nb; suFill(nb); suWas(); suLockRender(nb); }
       // The VE who has this applicant loaded picks the changes up on their next Load.
       if (ws.bookingId === b.id && nb) { var su = suLatest(nb); ws.meta.setup = su; saveWs(); renderInfo(); }
-    }).catch(function (err) { btn.disabled = false; say(st, err.message, 'error'); });
-  });
+    }).catch(function (err) {
+      btn.disabled = false; say(st, err.message, 'error');
+      // A lock held by a higher role: say so in a pop-up, with who holds it.
+      if (err.code === 'locked') ask('Locked', '<p>' + esc(err.message) + '</p>', 'OK', true);
+    });
+  }
   $('vp-sched-list').addEventListener('click', function (e) {
     var btn = e.target.closest('[data-setup]'); if (!btn) return;
     var b = bookings.filter(function (x) { return x.id === btn.getAttribute('data-setup'); })[0]; if (!b) return;
@@ -3357,9 +3868,210 @@
   /* Applicant status beside SQ and Age (owner, 2026-12-13): any status set in Setup other than the
      default Scheduled shows as a solid red tag: CANCELLED, RESCHEDULED, NO SHOW… */
   function astatusOf(b) { var su = b && suLatest(b); return su && su.data.astatus && su.data.astatus !== 'Scheduled' ? su.data.astatus : ''; }
-  function astatusTag(st) { return st ? '<span class="vp-astag" title="Applicant status">' + esc(st.toUpperCase()) + '</span>' : ''; }
+  /* ---- CORRECT EXAM (owner, 2026-12-15): pick a record by its id, change time and/or score, give a reason. ---- */
+  var cx = null;
+  function openCorrect(b, nm) {
+    cx = { b: b, nm: nm, recs: [], pick: null };
+    $('vp-cx-h').textContent = 'Correct exam: ' + nm;
+    $('vp-cx-list').innerHTML = '<p class="vp-empty">Loading the exam records…</p>';
+    $('vp-cx-edit').hidden = true; $('vp-cx-go').disabled = true; $('vp-cx-msg').textContent = '';
+    $('vp-cx-dlg').hidden = false;
+    call('exam.records', { bookingId: b.id }).then(function (res) {
+      cx.recs = res.records || [];
+      $('vp-cx-list').innerHTML = cx.recs.length ? cx.recs.map(function (r) {
+        return '<label class="vp-ld__opt' + (r.mayCorrect ? '' : ' is-no') + '"><input type="radio" name="vp-cx-rec" value="' + esc(r.id) + '"' + (r.mayCorrect ? '' : ' disabled') + '> ' +
+          '<strong>Exam ' + r.n + ' · ' + esc(r.exam) + '</strong> ' + (r.secs != null ? fmtDur(r.secs) : '—') + ' · ' + (r.score != null ? r.score + '/' + r.out : '—') + ' · VE ' + esc(r.ve) +
+          (r.corrections.length ? '<span class="vp-ld__why">Corrected ' + r.corrections.length + '×: ' + r.corrections.map(function (c) {
+            return fmtDur(+c.oldElapsed || 0) + ' ' + c.oldScore + ' → ' + fmtDur(+c.newElapsed || 0) + ' ' + c.newScore + ' by ' + c.by + ' (' + c.reason + ')'; }).join('; ') + '</span>' : '') +
+          (r.mayCorrect ? '' : '<span class="vp-ld__why">Only ' + esc(r.ve) + ' or a Team Lead and up may correct it.</span>') + '</label>';
+      }).join('') : '<p class="vp-empty">No finished exam on file for this applicant.</p>';
+    }).catch(function (err) { $('vp-cx-list').innerHTML = '<p class="dash-status is-error">' + esc(err.message) + '</p>'; });
+  }
+  if ($('vp-cx-list')) $('vp-cx-list').addEventListener('change', function () {
+    var id = (document.querySelector('input[name="vp-cx-rec"]:checked') || {}).value, r = cx.recs.filter(function (x) { return x.id === id; })[0];
+    cx.pick = r || null; $('vp-cx-edit').hidden = !r; $('vp-cx-go').disabled = !r;
+    if (r) { $('vp-cx-time').value = r.secs != null ? fmtDur(r.secs) : ''; $('vp-cx-score').value = r.score != null ? r.score : ''; $('vp-cx-out').textContent = '/ ' + r.out; $('vp-cx-why').value = ''; }
+  });
+  // The VE who submitted an exam corrects it from Exam Details (the server checks who may).
+  document.addEventListener('click', function (e) {
+    if (!e.target.closest('[data-cx-own]')) return;
+    var b = bookings.filter(function (x) { return x.id === ws.bookingId; })[0]; if (b) openCorrect(b, el.applicant.value.trim() || b.name);
+  });
+  if ($('vp-cx-cancel')) $('vp-cx-cancel').addEventListener('click', function () { $('vp-cx-dlg').hidden = true; cx = null; });
+  function hmsToSec(t) {
+    var m = /^\s*(?:(\d{1,2}):)?(\d{1,3}):([0-5]\d)\s*$/.exec(String(t || ''));
+    return m ? (+(m[1] || 0)) * 3600 + +m[2] * 60 + +m[3] : null;
+  }
+  if ($('vp-cx-form')) $('vp-cx-form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    if (!cx || !cx.pick) return;
+    var secs = hmsToSec($('vp-cx-time').value), sc = $('vp-cx-score').value.trim(), why = $('vp-cx-why').value.trim(), msg = $('vp-cx-msg');
+    if (secs == null) { msg.textContent = 'Enter the time as m:ss or h:mm:ss.'; return; }
+    if (sc !== '' && !/^\d{1,2}$/.test(sc)) { msg.textContent = 'The score is a number.'; return; }
+    if (why.length < 5) { msg.textContent = 'Write the reason for the correction.'; return; }
+    var c = cx; $('vp-cx-dlg').hidden = true; cx = null;
+    call('exam.correct', { id: c.pick.id, elapsed: secs, score: sc === '' ? null : +sc, reason: why, applicant: c.nm }).then(function (res) {
+      say($('vp-sched-status') || el.status, 'Corrected exam ' + c.pick.n + ' for ' + c.nm + '.' + (res.posted ? ' ' + res.posted : ''), 'ok');
+      if (ws.bookingId === c.b.id) { ws.times = (ws.times || []).map(function (t) { return t.id === c.pick.id ? Object.assign({}, t, { secs: secs, score: sc === '' ? t.score : +sc }) : t; }); saveWs(); renderTimes(); }
+      return loadSchedule();
+    }).catch(function (err) { say($('vp-sched-status') || el.status, err.message, 'error'); });
+  });
+
+  /* ---- DISPOSITION (owner, 2026-12-15): close the active session without an exam. ---- */
+  var dp = null;
+  function openDispo(b, nm) {
+    dp = { b: b, nm: nm };
+    $('vp-dp-h').textContent = 'Disposition: ' + nm;
+    qsa('input[name="vp-dp-why"]').forEach(function (r) { r.checked = false; });
+    $('vp-dp-explain').value = ''; $('vp-dp-msg').textContent = ''; $('vp-dp-req').textContent = '(optional)';
+    $('vp-dp-dlg').hidden = false;
+  }
+  if ($('vp-dp-form')) $('vp-dp-form').addEventListener('change', function () {
+    var v = (document.querySelector('input[name="vp-dp-why"]:checked') || {}).value;
+    $('vp-dp-req').textContent = v === 'Other' ? '(required)' : '(optional)';
+  });
+  if ($('vp-dp-cancel')) $('vp-dp-cancel').addEventListener('click', function () { $('vp-dp-dlg').hidden = true; dp = null; });
+  if ($('vp-dp-form')) $('vp-dp-form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var v = (document.querySelector('input[name="vp-dp-why"]:checked') || {}).value, ex = $('vp-dp-explain').value.trim(), msg = $('vp-dp-msg');
+    if (!v) { msg.textContent = 'Choose a reason.'; return; }
+    if (v === 'Other' && ex.length < 5) { msg.textContent = 'Write what happened.'; $('vp-dp-explain').focus(); return; }
+    var d = dp; $('vp-dp-dlg').hidden = true; dp = null;
+    call('applicant.dispose', { bookingId: d.b.id, applicant: d.nm, date: d.b.date, slot: d.b.session, disposition: v, explain: ex }).then(function () {
+      say($('vp-sched-status') || el.status, d.nm + ': ' + v + '. Their active session is closed; no exam was recorded.', 'ok');
+      roomsTouched(); return loadSchedule();
+    }).catch(function (err) { say($('vp-sched-status') || el.status, err.message, 'error'); });
+  });
+  /* Dispositions list: review closed applicants after they leave the active dashboard. */
+  if ($('vp-sched-dispos')) $('vp-sched-dispos').addEventListener('click', function () {
+    var range = weekOpen ? weekOf(el.date.value) : [el.date.value, el.date.value];
+    $('vp-dl-body').innerHTML = '<p class="vp-empty">Loading…</p>'; $('vp-dl-dlg').hidden = false;
+    call('dispositions.list', { from: range[0], to: range[1] }).then(function (res) {
+      var l = (res.list || []).slice().reverse();
+      $('vp-dl-body').innerHTML = l.length ? '<table class="vp-manifest__t"><thead><tr><th>When</th><th>Applicant</th><th>Session</th><th>Disposition</th><th>By</th></tr></thead><tbody>' +
+        l.map(function (x) { return '<tr><td class="mono">' + esc(x.date) + ' ' + esc(centralClock(x.at)) + '</td><td>' + esc(x.applicant) + '</td><td>' + esc(x.slot) + '</td><td><strong>' + esc(x.disposition) + '</strong>' +
+          (x.explain ? '<span class="vp-ld__why">' + esc(x.explain) + '</span>' : '') + '</td><td>' + esc(x.by) + (x.role ? ' (' + esc(x.role) + ')' : '') + '</td></tr>'; }).join('') +
+        '</tbody></table>' : '<p class="vp-empty">No dispositions in these dates.</p>';
+    }).catch(function (err) { $('vp-dl-body').innerHTML = '<p class="dash-status is-error">' + esc(err.message) + '</p>'; });
+  });
+  if ($('vp-dl-close')) $('vp-dl-close').addEventListener('click', function () { $('vp-dl-dlg').hidden = true; });
+
+  /* ---- MOVE (owner, 2026-12-15): the only way an applicant changes room. ---- */
+  function canMoveHere() {
+    if (can('move')) return true;
+    return funcList(myPick ? myPick.get() : '').some(function (f) { return f === 'ZOOM' || f === 'ADMN' || f === 'ASET'; }) && checkedIn();
+  }
+  function moveRender() {
+    var b = $('vp-su-move'); if (!b) return;
+    var ok = canMoveHere();
+    b.hidden = !ok;
+    $('vp-su-movehint').textContent = ok ? 'Room and Mode change only with MOVE.' : 'Room and Mode change only with MOVE (Admin and up, or VE task ZOOM, ADMN or ASET).';
+  }
+  if ($('vp-su-move')) $('vp-su-move').addEventListener('click', function () {
+    var b = suOpen; if (!b) return;
+    var room = $('vp-su-aroom').value, mode = $('vp-su-aphase').value, st = $('vp-su-status');
+    var su = suLatest(b), nm = (su && suName(su.data)) || b.name;
+    roomsSend('applicant.move', { bookingId: b.id, date: b.date, slot: b.session, applicant: nm, room: room, aphase: mode }).then(function (res) {
+      if (res.rooms) { rooms = res.rooms; renderRooms(); }
+      say(st, 'Moved ' + nm + ' to ' + (mode === 'Departed' ? 'Departed' : room || 'no room') + (mode && mode !== 'Departed' ? ' · ' + mode : '') + '.', 'ok');
+      return loadSchedule();
+    }).then(function () { var nb = bookings.filter(function (x) { return x.id === b.id; })[0]; if (nb) { suOpen = nb; suFill(nb); suWas(); } })
+      .catch(function (err) { say(st, err.message, 'error'); });
+  });
+  /** What each correction changed, by whom and why: the ✎ hover text (owner, 2026-12-15). */
+  function corrText(t) {
+    var l = t.corr || [];
+    if (!l.length) return 'Corrected ' + (t.corrected || 1) + ' time(s); the full history is in Correct exam….';
+    return l.map(function (c, i) {
+      return (l.length > 1 ? (i + 1) + ') ' : '') + 'Was ' + (c.oldElapsed === '' || c.oldElapsed == null ? '—' : fmtDur(+c.oldElapsed)) + ' ' + (c.oldScore === '' || c.oldScore == null ? '—' : c.oldScore) +
+        ' → now ' + (c.newElapsed === '' || c.newElapsed == null ? '—' : fmtDur(+c.newElapsed)) + ' ' + (c.newScore === '' || c.newScore == null ? '—' : c.newScore) +
+        ', by ' + c.by + (c.role ? ' (' + c.role + ')' : '') + ' ' + dayLabel(String(c.at).slice(0, 10)) + ' ' + centralClock(c.at) + ' CT. Reason: ' + c.reason;
+    }).join('\n');
+  }
+  // Tapping ✎ (no hover on a phone) shows the same text.
+  document.addEventListener('click', function (e) {
+    var c = e.target.closest('[data-corr]'); if (!c) return;
+    e.preventDefault(); e.stopPropagation();
+    ask('Exam correction', '<p style="white-space:pre-line">' + esc(c.getAttribute('title')) + '</p>', 'OK', true);
+  });
+  /** Finished for the active dashboard: an exam done, or the session closed by a disposition. */
+  function finished(b) {
+    if (b.status === 'Done' || b.status === 'Closed') return true;
+    var a = b.status !== 'In progress' && astatusOf(b);   // a Setup status like Done, No Show or Cancelled
+    return !!a && TK_CLOSED.indexOf(a) >= 0;
+  }
+  function prevText(p) {
+    try { var o = JSON.parse(p); return 'Before: ' + [o.exam, o.time, o.score, o.date, o.slot].filter(Boolean).join(' · '); } catch (e) { return String(p); }
+  }
+  /** A Setup status as the row's status pill: finished ones green, closed ones red, Finished brown. */
+  function astatusPill(st) {
+    var kind = st === 'Complete' || st === 'Done' ? 'verified' : st === 'Finished' ? 'pending' : /Cancel|No Show|Dismiss|Terminat|Duplicate|Resched/.test(st) ? 'fail' : 'pending';
+    return pill(st, kind);
+  }
+  function astatusTag(st) {
+    return st ? '<span class="vp-astag' + (st === 'Complete' || st === 'Done' ? ' vp-astag--done' : st === 'Finished' ? ' vp-astag--fin' : '') + '" title="Applicant status">' + esc(st.toUpperCase()) + '</span>' : '';
+  }
+
+  /* ------------------------------------------------------------------
+   * Session Applicants status menu (owner, 2026-12-15), Team Lead and up: Mark Complete, Mark Done,
+   * and Force Stop Timer (with a confirmation that names the applicant).
+   * ------------------------------------------------------------------ */
+  document.addEventListener('click', function (e) {
+    var t = e.target.closest('[data-stmenu]'), m = $('vp-stmenu');
+    if (!m) return;   // the page before 2026-12-15 has no status menu
+    if (!t) { if (!e.target.closest('#vp-stmenu')) m.hidden = true; return; }
+    e.preventDefault();
+    var b = bookings.filter(function (x) { return x.id === t.getAttribute('data-stmenu'); })[0]; if (!b) return;
+    var su = suLatest(b), nm = (su && suName(su.data)) || b.name, lk = su && su.lock;
+    m.innerHTML = '<p class="vp-rooms-menu__h">' + esc(nm) + '</p>' +
+      (lk && !lockYields(lk) ? '<p class="vp-stmenu__lock">🔒 Locked by ' + esc(lk.name || lk.by) + ' (' + esc(lk.role) + ')</p>' : '') +
+      '<button type="button" role="menuitem" data-st-as="Complete">Mark Complete</button>' +
+      '<button type="button" role="menuitem" data-st-as="Done">Mark Done</button>' +
+      '<button type="button" role="menuitem" data-st-correct>✎ Correct exam…</button>' +
+      (b.status === 'Closed' ? '<button type="button" role="menuitem" data-st-reopen>Reopen (undo disposition)</button>' :
+        '<button type="button" role="menuitem" data-st-dispo>Disposition… (close without an exam)</button>') +
+      (b.status === 'In progress' && !b.forced && can('exam.forcestop') ? '<button type="button" role="menuitem" class="vp-stmenu__stop" data-st-stop>⏹ Force Stop Timer</button>' : '');
+    m.setAttribute('data-for', b.id);
+    var r = t.getBoundingClientRect();
+    m.style.left = Math.min(r.left + window.scrollX, window.scrollX + document.documentElement.clientWidth - 240) + 'px';
+    m.style.top = (r.bottom + window.scrollY + 4) + 'px';
+    m.hidden = false;
+  });
+  if ($('vp-stmenu')) $('vp-stmenu').addEventListener('click', function (e) {
+    var m = $('vp-stmenu'), b = bookings.filter(function (x) { return x.id === m.getAttribute('data-for'); })[0]; if (!b) return;
+    var su = suLatest(b), nm = (su && suName(su.data)) || b.name, st = $('vp-sched-status') || el.status;
+    var asBtn = e.target.closest('[data-st-as]');
+    if (asBtn) {
+      m.hidden = true;
+      var as = asBtn.getAttribute('data-st-as');
+      call('exam.complete', { bookingId: b.id, applicant: nm, as: as, date: b.date, slot: b.session }).then(function (res) {
+        say(st, nm + ' marked ' + as + (res.secs != null ? '; the timer stopped at ' + fmtDur(res.secs) : '') + '.', 'ok');
+        roomsTouched(); return loadSchedule();
+      }).catch(function (err) { say(st, err.message, 'error'); if (err.code === 'locked') ask('Locked', '<p>' + esc(err.message) + '</p>', 'OK', true); });
+      return;
+    }
+    if (e.target.closest('[data-st-correct]')) { m.hidden = true; openCorrect(b, nm); return; }
+    if (e.target.closest('[data-st-dispo]')) { m.hidden = true; openDispo(b, nm); return; }
+    if (e.target.closest('[data-st-reopen]')) {
+      m.hidden = true;
+      call('applicant.dispose', { bookingId: b.id, applicant: nm, date: b.date, slot: b.session, disposition: 'Reopened' })
+        .then(function () { say(st, nm + ' reopened.', 'ok'); return loadSchedule(); }).catch(function (err) { say(st, err.message, 'error'); });
+      return;
+    }
+    if (e.target.closest('[data-st-stop]')) {
+      m.hidden = true;
+      ask('Force Stop Timer?', '<p>Stop the exam timer for <strong>' + esc(nm) + '</strong> (' + esc(b.resultExam || b.exams.join(' ')) + ', VE ' + esc(b.ve || '?') + ') now?</p>' +
+        '<p>The time so far is kept, and the stop is recorded in the Activity Log with your name.</p>', 'Force Stop Timer').then(function (ok) {
+        if (!ok) return;
+        call('exam.forcestop', { bookingId: b.id, id: b.recId || '', applicant: nm }).then(function (res) {
+          say(st, 'Timer stopped for ' + nm + ' at ' + fmtDur(res.secs) + '.', 'ok');
+          return loadSchedule();
+        }).catch(function (err) { say(st, err.message, 'error'); });
+      });
+    }
+  });
   function manifestList(k) {
-    return (sessionVes[k] || []).slice().sort(function (a, b) { return (a.room || 'RM99').localeCompare(b.room || 'RM99', undefined, { numeric: true }) || a.call.localeCompare(b.call); });
+    return (sessionVes[vKey(k)] || []).slice().sort(function (a, b) { return (a.room || 'RM99').localeCompare(b.room || 'RM99', undefined, { numeric: true }) || a.call.localeCompare(b.call); });
   }
   function manifestText(k) {
     var l = manifestList(k);
@@ -3403,8 +4115,41 @@
 
   $('vp-sched-hide').addEventListener('change', renderSchedule);
   $('vp-sched-refresh').addEventListener('click', loadSchedule);
-  el.date.addEventListener('change', function () { jumpPending = true; loadSchedule(); });
-  el.slot.addEventListener('change', function () { jumpPending = true; renderSchedule(); renderInfo(); renderPostTo(); loadSchedule(); });
+  el.date.addEventListener('change', function () { slotCheck(); jumpPending = true; loadSchedule(); });
+
+  /*
+   * VE TASK (owner, 2026-12-15). The date is set to today (Central) at sign-in, at every Update and
+   * when the calendar day turns while signed in. The session flashes when it is not the session
+   * testing now, one starting within SLOT_SOON minutes, or one with an exam still in progress today.
+   * Nothing is changed for the VE; the warning stops once they choose a right session.
+   */
+  var SLOT_SOON = 60, vetaskDay = '';
+  function vetaskToday(why) {
+    var today = centralDate(new Date(nowMs()));
+    vetaskDay = today;
+    if (el.date.value !== today) { el.date.value = today; el.date.dispatchEvent(new Event('change')); }
+    slotCheck();
+  }
+  function slotsOk() {
+    var now = nowMs(), today = centralDate(new Date(now)), ok = {};
+    ok[sessionFor(new Date(now))] = 'now';
+    var soon = sessionFor(new Date(now + (SLOT_SOON || 60) * 60000)); if (!ok[soon]) ok[soon] = 'soon';
+    bookings.forEach(function (b) { if (b.date === today && b.status === 'In progress' && !ok[b.session]) ok[b.session] = 'testing'; });
+    return ok;
+  }
+  function slotCheck() {
+    var w = $('vp-slotwarn'); if (!w || !me) return;
+    var ok = slotsOk(), today = centralDate(new Date(nowMs()));
+    var bad = el.date.value !== today || !ok[el.slot.value];
+    el.slot.classList.toggle('is-wrongslot', bad);
+    el.date.classList.toggle('is-wrongslot', el.date.value !== today);
+    w.hidden = !bad;
+    if (bad) {
+      var now = Object.keys(ok).filter(function (k) { return ok[k] === 'now' || ok[k] === 'testing'; })[0], soon = Object.keys(ok).filter(function (k) { return ok[k] === 'soon'; })[0];
+      w.textContent = (el.date.value !== today ? 'Not today. ' : '') + 'Testing now: ' + (now || '—') + (soon ? ' · next: ' + soon : '');
+    }
+  }
+  el.slot.addEventListener('change', function () { slotCheck(); jumpPending = true; renderSchedule(); renderInfo(); renderPostTo(); loadSchedule(); });
   // Every 15 seconds, so a stopwatch another VE starts or pauses shows up quickly.
   // In the Main Room layout the list stays fresh on every tab, so the tracker's alarms reach them anywhere.
   setInterval(function () {
@@ -4597,7 +5342,7 @@
     }).sort(function (a, b) { return rank(b.role) - rank(a.role) || a.call.localeCompare(b.call); });
   }
   function roleBadge(r) {
-    return '<span class="vp-role' + (r === 'Overlord' ? ' vp-role--overlord' : r === 'Admin Plus' ? ' vp-role--adminplus' : r === 'Admin' ? ' vp-role--admin' : r === 'Team Lead' ? ' vp-role--lead' : '') + '">' + esc(r) + '</span>';
+    return '<span class="vp-role' + (r === 'Overlord' ? ' vp-role--overlord' : r === 'Super Admin' ? ' vp-role--superadmin' : r === 'Admin' ? ' vp-role--admin' : r === 'Team Lead' ? ' vp-role--lead' : '') + '">' + esc(r) + '</span>';
   }
   function statusPill(s) { return pill(s, s === 'Active' ? 'active' : s === 'Candidate' ? 'candidate' : 'inactive'); }
   function renderPhonebook() {
@@ -4657,9 +5402,17 @@
       $('vp-manifest-count').textContent = c || '';
     }).catch(function () {});
   }
+  function pinSourceText(v) {
+    if (!v || !v.hasPin) return 'No PIN yet. The VE can get one with /pin in the bot.';
+    var src = v.pinSource || '';
+    if (/^manual/.test(src)) { var p = src.split(' '); return 'Set by hand by ' + (p[1] || '?') + (p[2] ? ' on ' + p[2] : '') + '. It stays until the VE changes it with /pin in the bot.'; }
+    if (src === 'bot') return 'Changed by the VE with /pin in the bot.';
+    if (src === 'email') return 'Emailed to the VE.';
+    return 'PIN is set.';
+  }
   function renderManifest() {
     var q = $('vp-man-search').value.trim().toLowerCase(), st = $('vp-man-status').value;
-    var isOL = me.role === 'Overlord';
+    var isOL = can('roles.manage');
     var cnt = function (fn) { return manifest.filter(fn).length; };
     var live = function (v) { return v.status !== 'Inactive'; };
     var expiring = cnt(function (v) { return live(v) && v.expires && daysUntil(v.expires) >= 0 && daysUntil(v.expires) <= 60; });
@@ -4671,7 +5424,7 @@
       tile('Active VEs', cnt(function (v) { return v.status === 'Active'; }), 'ok') +
       tile('Team Leads', cnt(function (v) { return live(v) && v.role === 'Team Lead'; })) +
       tile('Admins', cnt(function (v) { return live(v) && v.role === 'Admin'; })) +
-      tile('Admin Plus', cnt(function (v) { return live(v) && v.role === 'Admin Plus'; })) +
+      tile('Super Admin', cnt(function (v) { return live(v) && v.role === 'Super Admin'; })) +
       tile('Overlords', cnt(function (v) { return live(v) && v.role === 'Overlord'; })) +
       tile('Exceptions', cnt(function (v) { return live(v) && v.exception; })) +
       tile('Expiring ≤ 60 days', expiring, expiring ? 'alert' : '') +
@@ -4698,7 +5451,7 @@
         '<td data-label="VECs">' + esc((v.vecs || []).join(', ') || '—') + '</td>' +
         '<td data-label="Expires">' + expiryCell(v) + '</td>' +
         '<td data-label="Sessions" class="num">' + (v.sessions90 || 0) + '</td>' +
-        '<td data-label="PIN">' + (v.hasPin ? pill('Set', 'yes') : pill('Not set', 'pending')) + '</td>' +
+        '<td data-label="PIN">' + (v.hasPin ? pill(/^manual/.test(v.pinSource || '') ? 'Set by hand' : v.pinSource === 'bot' ? 'Set by VE' : 'Set', 'yes') : pill('Not set', 'pending')) + '</td>' +
         // What the server allows: an Overlord edits anyone; others edit themselves or a lower role.
         // Deactivating is for Overlords only, never their own account; reactivating is open to Admins.
         '<td class="actions">' + (v.call === me.call || isOL || rank(v.role) < rank(me.role)
@@ -4727,6 +5480,10 @@
     $('vp-ve-notes').value = v ? v.notes || '' : '';
     $('vp-ve-pin').value = '';
     $('vp-ve-pin').placeholder = v && v.hasPin ? 'PIN is set' : 'Required to sign in';
+    // Password management (owner, 2026-12-15): only an Overlord or Super Admin types a PIN. It is never
+    // shown; the line under it says how the PIN now in force was set.
+    $('vp-ve-pin-row').hidden = !can('ve.password');
+    $('vp-ve-pin-src').textContent = pinSourceText(v);
     // Newer controls (ve-portal.html in VE_Scripts); the dialog works without them.
     var exc = $('vp-ve-exception'), sendPin = $('vp-ve-sendpin'), note = $('vp-ve-roster-note');
     if (exc) {
@@ -4742,10 +5499,11 @@
     }
     // An Overlord can set any role, their own included (the server keeps one active Overlord).
     // Others: only below their own, never their own, and not a role an Overlord set by hand.
-    var self = !!(v && v.call === me.call), isOL = me.role === 'Overlord';
+    var self = !!(v && v.call === me.call), isOL = can('roles.manage'), realOL = me.role === 'Overlord';
     Array.prototype.forEach.call($('vp-ve-role').options, function (o) {
-      o.disabled = !isOL && !(v && o.value === v.role) && rank(o.value) >= rank(me.role);
-      o.hidden = !isOL && o.value === 'Overlord' && !(v && v.role === 'Overlord');
+      o.disabled = (!isOL && !(v && o.value === v.role) && rank(o.value) >= rank(me.role)) ||
+        (!realOL && o.value === 'Overlord' && !(v && v.role === 'Overlord'));   // only an Overlord makes an Overlord
+      o.hidden = !realOL && o.value === 'Overlord' && !(v && v.role === 'Overlord');
     });
     // The last active Overlord cannot step down (the server keeps one), so do not offer it.
     var lastOL = self && isOL && manifest.filter(function (x) { return x.role === 'Overlord' && x.status !== 'Inactive'; }).length <= 1;
@@ -4812,7 +5570,7 @@
       email: email, telegram: tg && tg[0] !== '@' ? '@' + tg : tg, notes: $('vp-ve-notes').value.trim(),
       exception: !!($('vp-ve-exception') && $('vp-ve-exception').checked)
     };
-    if (me.role === 'Overlord' && $('vp-ve-rolechat') && !$('vp-ve-rolechat-row').hidden) ve.roleFollowsChats = $('vp-ve-rolechat').checked;
+    if (can('roles.manage') && $('vp-ve-rolechat') && !$('vp-ve-rolechat-row').hidden) ve.roleFollowsChats = $('vp-ve-rolechat').checked;
     say(msg, 'Saving…');
     call('manifest.save', { originalCall: editing, ve: ve, pin: pin || null }).then(function () {
       veDlg.close(); loadManifest();
