@@ -1076,3 +1076,38 @@ td[data-label="Applicant"] { text-align: left; }
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .vp-stunder { display: block; margin-top: .2rem; }
 .vp-corr { width: 1.3rem; height: 1.3rem; font-size: 1rem; font-weight: 400; color: #000; font-family: "Segoe UI Symbol", "Apple Symbols", "DejaVu Sans", sans-serif; }
+/* MOVE and EVICT under Room, Mode and Issues (2026-12-15) */
+.vp-su__move.vp-su__wide { grid-column: 1 / -1; display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.dash .vp-evictbtn { background: #fff; border: 2px solid #B00000; color: #B00000; font-weight: 900; letter-spacing: .08em; }
+.dash .vp-evictbtn:hover { background: #B00000; color: #fff; }
+.dash .vp-evictbtn[hidden] { display: none; }
+
+/* ---- 2026-12-15 4 PM ------------------------------------------------------------------------ */
+/* The alarm banners ride right above the Room Status Bar, pinned together at the top of the window. */
+.vp-stick { position: sticky; top: 0; z-index: 46; }
+.vp-stick .vp-rooms { position: static; }
+.vp-stick .vp-alerts .vp-tk-alert, .vp-stick .vp-alerts .vp-sa-alert { position: static; margin: 0 0 4px; }
+.vp-alerts:empty { display: none; }
+
+/* Special Functions, at the bottom */
+.vp-special { margin-top: var(--sp-3); }
+.vp-special h2 { margin: 0 0 var(--sp-1); font-size: 1rem; }
+.vp-special__row { display: flex; flex-wrap: wrap; gap: .4rem; margin-bottom: .4rem; }
+.dash .vp-fx--zip { background: #111; color: #fff; border-color: #111; font-weight: 900; }
+.dash .vp-fx--pop { background: #FFF3CF; border-color: #C62828; color: #8B0000; font-weight: 900; }
+.dash .vp-site { font-size: .85rem; }
+.vp-sitepane { margin-top: .5rem; border: 2px solid var(--line-2, #ccc); border-radius: 6px; padding: .5rem; }
+.vp-sitepane[hidden] { display: none; }
+.vp-sitepane__bar { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.vp-sitepane iframe { width: 100%; height: 70vh; border: 1px solid var(--line-1, #ddd); border-radius: 4px; background: #fff; }
+
+/* Effects layer: over everything, clicks pass through */
+.vp-fxlayer { position: fixed; inset: 0; z-index: 200; pointer-events: none; display: grid; place-items: center; }
+.vp-fxlayer[hidden] { display: none; }
+.vp-fxlayer canvas { position: absolute; inset: 0; }
+.vp-fx-zip { width: min(80vw, 80vh); animation: vp-zip 2.6s ease-in forwards; }
+.vp-fx-zip img, .vp-fx-zip svg { width: 100%; height: auto; display: block; filter: drop-shadow(0 10px 30px rgba(0,0,0,.5)); }
+@keyframes vp-zip { 0% { transform: scale(.02); opacity: 1; } 75% { transform: scale(1); opacity: 1; } 100% { transform: scale(1.15); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .vp-fx-zip { animation-duration: 1.2s; } }
+.vp-site { display: inline-flex; align-items: center; gap: .35rem; }
+.vp-site__ic { font-size: 1.1rem; line-height: 1; }

@@ -50,7 +50,8 @@
   var PERMS = {
     'lead': 'Team Lead', 'setup.set': 'Team Lead', 'setup.lock': 'Admin',
     'exam.complete': 'Team Lead', 'exam.forcestop': 'Team Lead', 'room.help': 'Team Lead',
-    'exam.correct': 'Team Lead', 'disposition': 'Team Lead', 'move': 'Admin',
+    'exam.correct': 'Team Lead', 'disposition': 'Team Lead', 'move': 'Admin', 'evict': 'Admin',
+    'fx.zip': 'Admin', 'fx.popcorn': 'Admin', 'rooms.status': 'Admin',   // 2026-12-15
     'admin': 'Admin', 've.stop': 'Admin', 'exam.repeatKT': 'Admin', 'exam.override.admin': 'Admin',
     'superadmin': 'Super Admin', 'rooms.set': 'Super Admin', 'rooms.move': 'Super Admin', 'rooms.readyClear': 'Super Admin',
     'roles.manage': 'Super Admin', 've.password': 'Super Admin', 'history': 'Super Admin', 'exam.override.superadmin': 'Super Admin',
@@ -408,7 +409,7 @@
   // Every change is recorded with the VE who made it. The server does this for
   // the live portal; the demo keeps the same log in this browser.
   var READ_ONLY = { 'me': 1, 'profile.get': 1, 'history.list': 1, 'schedule.list': 1, 'results.list': 1, 'phonebook.list': 1, 'manifest.list': 1, 'pageout.list': 1,
-    'session.roster': 1, 'exam.crew': 1, 'obs.list': 1, 'calendar.status': 1, 'replacement.list': 1, 'retest.list': 1, 'activity.list': 1, 'exam.timer': 1, 'exam.elig': 1, 'exam.records': 1, 'dispositions.list': 1 };
+    'session.roster': 1, 'exam.crew': 1, 'obs.list': 1, 'calendar.status': 1, 'replacement.list': 1, 'retest.list': 1, 'activity.list': 1, 'exam.timer': 1, 'exam.elig': 1, 'exam.records': 1, 'dispositions.list': 1, 'pulse': 1 };
   function auditText(a, r) {
     var rec = r.rec || {}, v = r.ve || {}, p = r.pageout || {}, sq = function (x) { return String(x || '').replace(/^OTHER:/, ''); };
     switch (a) {
@@ -420,6 +421,7 @@
       case 'rooms.help':      return [r.on ? 'Room HELP NEEDED' : 'Room HELP cleared', [r.slot, r.room].filter(Boolean).join(' · ')];
       case 'rooms.notready':  return [r.on ? 'Room NOT READY' : 'Room NOT READY cleared', [r.slot, r.room, r.why].filter(Boolean).join(' · ')];
       case 'setup.set':       return ['Applicant setup (SET)', (r.applicant || '') + (r._changed ? ' · ' + r._changed : '')];
+      case 'applicant.evict': return ['EVICTED applicant', (r.applicant || '') + (r._stopped ? ' · stopped ' + r._stopped + ' unfinished exam(s)' : '')];
       case 'applicant.age':   return ['Applicant age', (r.applicant || '') + ' · ' + r.age];
       case 'exam.start':      return [r._action === 'override' ? 'Exam OVERRIDE' : r.mode === 'review' ? 'Loaded for review' : 'Started exam',
         [r.applicant, r.exam, r._why, r.explain ? 'reason: ' + r.explain : ''].filter(Boolean).join(' · ')];
@@ -469,6 +471,7 @@
   function call(action, data) {
     if (DEMO) return Promise.resolve().then(function () {
       var out = demo(action, data || {});
+      if (me && (!READ_ONLY[action] || action === 'exam.timer') && action !== 'me' && action !== 'signin') store.set(LS, 'vp-demo-pulse', Date.now() + '.' + Math.random());
       if (me && !READ_ONLY[action] && action !== 'me' && action !== 'signin') {
         var t = auditText(action, data || {}), db = demoDb();
         (db.audit = db.audit || []).push({ at: new Date().toISOString(), call: me.call, name: me.name, role: me.role,
@@ -671,6 +674,7 @@
         forced: r.forcedBy && r.status === 'In progress' ? { by: r.forcedBy, at: r.forcedAt, secs: r.elapsed || 0 } : null } : { status: 'Waiting' });
       var ddb = demoDb();
       o.examLog = (ddb.examLog || []).filter(function (x) { return x.bookingId === b.id; });
+      o.evictedAt = o.examLog.filter(function (x) { return x.action === 'evict'; }).map(function (x) { return x.at; }).pop() || '';
       var dsp = (ddb.dispositions || []).filter(function (x) { return x.bookingId === b.id; }).pop();
       if (dsp && dsp.disposition !== 'Reopened' && !(r && r.started > dsp.at)) {
         o.status = 'Closed'; o.disposition = { what: dsp.disposition, explain: dsp.explain, by: dsp.by, at: dsp.at };
@@ -692,12 +696,13 @@
     return ['WR', 'R0', 'R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R8', 'R9', 'R10'].map(function (id) {
       var x = saved[date + '|' + slot + '|' + id], task = x ? x.task || '' : '';
       var on = x ? !!x.on && (id === 'WR' || !!task) : id === 'WR';
-      var ready = !!(x && x.ready && on && (task === 'Testing' || task === 'Tech Support'));
+      var ready = !!(x && x.ready);   // no task needed (2026-12-15)
       if (ready) ready = !db.bookings.some(function (b) { var w = demoWhere(db, b); return w && w.room === id && new Date(w.at) >= new Date(x.readyAt); });
       var nr = !!(x && x.notReady);
       if (nr) ready = false;
       return { room: id, on: on, task: task, ready: ready, readyBy: ready ? x.readyBy : '',
         help: !!(x && x.help), helpBy: x && x.help ? x.helpBy : '', helpWhy: x && x.help ? x.helpWhy || '' : '',
+        fx: x && x.fxId && Date.now() - new Date(x.fxAt).getTime() < 120000 ? { id: x.fxId, kind: x.fxKind, by: x.fxBy, at: x.fxAt } : null,
         notReady: nr, notReadyWhy: nr ? x.notReadyWhy : '', notReadyBy: nr ? x.notReadyBy : '', notReadyAt: nr ? x.notReadyAt : null };
     });
   }
@@ -860,35 +865,58 @@
       demoSave(db); return { ok: true };
     }
     if (action === 'rooms.set') {
-      demoNeed('Super Admin');
+      demoNeed('Admin');
       var rlist = demoRooms(db, d.date, d.slot), rr = rlist.filter(function (x) { return x.room === d.room; })[0];
       if (!rr) throw new Error('Unknown room.');
       var task = d.task === undefined ? rr.task : (d.task || '');
+      if (!can('rooms.set') && d.room !== 'R0') {   // Admin: status of an open room only (2026-12-15)
+        if (!rr.on) throw new Error('Only a Super Admin or Overlord opens ' + d.room + '.');
+        if (d.on === false || (d.room !== 'WR' && !task)) throw new Error('Only a Super Admin or Overlord closes ' + d.room + '.');
+      }
 
       db.rooms = db.rooms || {};
       var on0 = d.on === undefined ? (task ? true : rr.on) : !!d.on;
       if (d.room !== 'WR' && !task) on0 = false;   // no task = off
-      var old0 = db.rooms[d.date + '|' + d.slot + '|' + d.room] || {}, keep0 = !!old0.ready && on0 && (task === 'Testing' || task === 'Tech Support');
+      var old0 = db.rooms[d.date + '|' + d.slot + '|' + d.room] || {}, keep0 = !!old0.ready && (d.on === undefined || on0) &&
+        !((old0.task === 'Testing' || old0.task === 'Tech Support') && task !== 'Testing' && task !== 'Tech Support');
       db.rooms[d.date + '|' + d.slot + '|' + d.room] = { on: on0, task: task, by: me.call, at: new Date().toISOString(),
         ready: keep0, readyBy: keep0 ? old0.readyBy : '', readyAt: keep0 ? old0.readyAt : '',
         notReady: on0 && !!old0.notReady, notReadyWhy: old0.notReadyWhy, notReadyBy: old0.notReadyBy, notReadyAt: old0.notReadyAt,
-        help: !!old0.help, helpBy: old0.helpBy, helpAt: old0.helpAt, helpWhy: old0.helpWhy };
+        help: !!old0.help, helpBy: old0.helpBy, helpAt: old0.helpAt, helpWhy: old0.helpWhy,
+        fxId: old0.fxId, fxKind: old0.fxKind, fxBy: old0.fxBy, fxAt: old0.fxAt };
       demoSave(db); return { ok: true, rooms: demoRooms(db, d.date, d.slot) };
     }
     if (action === 'rooms.ready') {
-      if (!d.ready && !roomBoss()) throw new Error('Only an Overlord or Super Admin turns READY off. It goes off by itself when an applicant goes into the room.');
-      if (d.ready && !roomBoss()) {
-        var sv0 = db.sessionVes.filter(function (x) { return x.date === d.date && x.slot === d.slot && x.call === me.call; })[0];
+      if (!roomBoss()) {   // a toggle for the VE checked in to that room (2026-12-15)
+        var sv0 = db.sessionVes.filter(function (x) { return x.date === d.date && vSlot(x.slot) === vSlot(d.slot) && x.call === me.call && !x.absent; }).pop();
         var mine0 = sv0 && /^RM\d{1,2}$/.test(sv0.room || '') ? 'R' + sv0.room.slice(2) : '';
         if (mine0 !== d.room) throw new Error('Check in to ' + d.room.replace('R', 'RM') + ' first: READY is for the room you are assigned to.');
       }
       var cur1 = demoRooms(db, d.date, d.slot).filter(function (x) { return x.room === d.room; })[0];
-      if (d.ready && (!cur1.on || (cur1.task !== 'Testing' && cur1.task !== 'Tech Support'))) throw new Error(d.room + ' must be set to Testing or Tech Support before it can be READY.');
       db.rooms = db.rooms || {};
       var k1 = d.date + '|' + d.slot + '|' + d.room, x1 = db.rooms[k1] || { on: cur1.on, task: cur1.task };
       x1.ready = !!d.ready; x1.readyBy = d.ready ? me.call : ''; x1.readyAt = d.ready ? new Date().toISOString() : '';
       if (d.ready) { x1.notReady = false; x1.notReadyWhy = ''; x1.notReadyBy = ''; x1.notReadyAt = ''; }   // READY ends NOT READY
       db.rooms[k1] = x1; demoSave(db); return { ok: true, rooms: demoRooms(db, d.date, d.slot) };
+    }
+    if (action === 'pulse') {   // the demo's stand-in for the server's cache-only change check
+      var fxl = [];
+      Object.keys(db.rooms || {}).forEach(function (k) {
+        var x = db.rooms[k], p = k.split('|');
+        if (x.fxId && p[0] === d.date && p[1] === vSlot(d.slot) && Date.now() - new Date(x.fxAt).getTime() < 120000)
+          fxl.push({ id: x.fxId, room: p[2], kind: x.fxKind, by: x.fxBy, at: x.fxAt });
+      });
+      return { ok: true, v: store.get(LS, 'vp-demo-pulse', '0'), fx: fxl };
+    }
+    if (action === 'fx.send') {
+      var sv7 = db.sessionVes.filter(function (x) { return x.call === me.call && x.date === d.date && vSlot(x.slot) === vSlot(d.slot) && !x.absent; }).pop();
+      var rm7 = sv7 && /^RM\d{1,2}$/.test(sv7.room || '') ? 'R' + sv7.room.slice(2) : '';
+      demoNeed('Admin');
+      if (!rm7) throw new Error('Check in to your room first.');
+      db.rooms = db.rooms || {};
+      var k7 = d.date + '|' + vSlot(d.slot) + '|' + rm7, x7 = db.rooms[k7] || { on: false, task: '' }, id7 = uid();
+      x7.fxId = id7; x7.fxKind = 'zip'; x7.fxBy = me.call; x7.fxAt = new Date().toISOString();
+      db.rooms[k7] = x7; demoSave(db); return { ok: true, id: id7, room: rm7 };
     }
     if (action === 'rooms.help') {
       demoNeed('Team Lead');
@@ -906,7 +934,6 @@
         var sv2 = db.sessionVes.filter(function (x) { return x.date === d.date && x.slot === d.slot && x.call === me.call; })[0];
         var mine2 = sv2 && /^RM\d{1,2}$/.test(sv2.room || '') ? 'R' + sv2.room.slice(2) : '';
         if (mine2 !== d.room) throw new Error('Check in to ' + d.room.replace('R', 'RM') + ' first: NOT READY is for the room you are assigned to.');
-        if (!d.on) throw new Error('Press READY when the room is back, or ask an Overlord to clear NOT READY.');
       }
       var cur2 = demoRooms(db, d.date, d.slot).filter(function (x) { return x.room === d.room; })[0];
       db.rooms = db.rooms || {};
@@ -1146,12 +1173,32 @@
       db.examLog = (db.examLog || []).concat([{ at: new Date().toISOString(), date: d.date, slot: d.slot, bookingId: d.bookingId, applicant: d.applicant, exam: '', action: 'complete', reason: as9, by: me.call, role: me.role, prev: secs9 != null ? 'timer stopped at ' + fmtDur(secs9) : '' }]);
       demoSave(db); return { ok: true, as: as9, secs: secs9 };
     }
+    if (action === 'applicant.evict') {
+      demoNeed('Admin');
+      var stop9 = 0;
+      db.results.forEach(function (x) {
+        if (x.bookingId !== d.bookingId || x.status !== 'In progress') return;
+        var tt = x.run ? (x.run.acc || 0) + (x.run.since ? (Date.now() - x.run.since) / 1000 : 0) : (Date.now() - new Date(x.started).getTime()) / 1000;
+        x.elapsed = Math.round(tt); x.run = null; x.resetFrom = 'In progress (evicted)'; x.status = 'Reset'; x.resetBy = me.call; stop9++;
+      });
+      var be = db.bookings.filter(function (x) { return x.id === d.bookingId; })[0];
+      if (be && be.setup && be.setup.length) {
+        var le9 = be.setup[be.setup.length - 1], de = Object.assign({}, le9.data);
+        delete de.aroom; delete de.aphase; if (de.astatus === 'Testing') de.astatus = 'Scheduled';
+        be.setup = be.setup.concat([{ data: de, by: me.call, byName: me.name, at: new Date().toISOString(), lock: le9.lock, how: 'evict' }]);
+      }
+      (db.roomlog = db.roomlog || []).push({ at: new Date().toISOString(), bookingId: d.bookingId, room: '', by: me.call });
+      db.examLog = (db.examLog || []).concat([{ at: new Date().toISOString(), date: d.date, slot: d.slot, bookingId: d.bookingId, applicant: d.applicant, exam: '', action: 'evict', reason: 'Evicted', by: me.call, role: me.role, prev: stop9 ? stop9 + ' unfinished exam(s) closed as Reset' : '' }]);
+      d._stopped = stop9;
+      demoSave(db); return { ok: true, stopped: stop9 };
+    }
     if (action === 'applicant.move') {
       if (!demoCanMove(db, d.date, d.slot)) throw new Error('Only Admin and up, or a VE whose task is ZOOM, ADMN or ASET, moves applicants between rooms.');
       var bm = db.bookings.filter(function (b) { return b.id === d.bookingId; })[0]; if (!bm) throw new Error('Choose an applicant.');
       var lm = bm.setup && bm.setup.length ? bm.setup[bm.setup.length - 1] : null, dm = Object.assign({}, lm ? lm.data : {});
       if (d.room) dm.aroom = d.room; else delete dm.aroom;
       if (d.aphase) dm.aphase = d.aphase; else if (d.room === 'WR') dm.aphase = 'Waiting'; else delete dm.aphase;
+      if (dm.aphase === 'Testing') { if (!dm.astatus || dm.astatus === 'Scheduled') dm.astatus = 'Testing'; } else if (dm.astatus === 'Testing') dm.astatus = 'Scheduled';
       bm.setup = (bm.setup || []).concat([{ data: dm, by: me.call, byName: me.name, at: new Date().toISOString(), lock: lm ? lm.lock : null, how: 'move' }]);
       (db.roomlog = db.roomlog || []).push({ at: new Date().toISOString(), bookingId: d.bookingId, room: d.aphase === 'Departed' ? '' : (d.room || ''), by: me.call });
       if (d.room && d.aphase !== 'Departed') demoClearReady(db, d.date, d.slot, d.room);
@@ -1421,8 +1468,7 @@
       store.set(SS, 'vp-token', token);
       if (settings.remember) store.set(LS, 'vp-token', token);
       $('vp-pin').value = '';
-      showSignedIn();
-      if (!settings.keepSession) sessionDefaults();
+      showSignedIn(); loginDefaults();
     }).catch(function (err) { say($('vp-signin-status'), err.message, 'error'); });
   });
   $('vp-signout').addEventListener('click', function () { logEvent('signout', 'Signed out', ''); signOut(); });
@@ -1448,7 +1494,7 @@
           var db = demoDb();
           (db.audit = db.audit || []).push({ at: new Date().toISOString(), call: me.call, name: me.name, role: me.role, action: 'signin', what: 'Signed in', details: 'demo: View as ' + me.role });
           demoSave(db);
-          showSignedIn();
+          showSignedIn(); loginDefaults();
         });
       });
     });
@@ -1515,8 +1561,17 @@
       t.tabIndex = on ? 0 : -1;
       $(t.getAttribute('aria-controls')).hidden = !on;
     });
+    placeAlerts();
     refreshActive();
   }
+  /* The alarm banners: right above the Room Status Bar on Session (pinned with it), at the top elsewhere. */
+  function placeAlerts() {
+    var onSession = !!document.querySelector('#tab-session[aria-selected="true"]');
+    var to = $(onSession ? 'vp-alerts-rooms' : 'vp-alerts-top');
+    if (!to) return;   // the page in service before 2026-12-15 has no banner holders
+    ['vp-tk-alert', 'vp-sa-alert'].forEach(function (id) { var x = $(id); if (x && x.parentNode !== to) to.appendChild(x); });
+  }
+  placeAlerts();
   function refreshActive() {
     if (!me) return;
     var id = (document.querySelector('.vp-tab[aria-selected="true"]') || {}).id;
@@ -1597,8 +1652,7 @@
   /* The pinned Room Status Bar sits below any pinned alarm banner, and table headings below the bar. */
   var d0tick = 0;
   function stickRooms() {
-    var top = 0;
-    ['vp-sa-alert', 'vp-tk-alert'].forEach(function (id) { var x = $(id); if (x && !x.hidden && x.offsetHeight) top += x.offsetHeight + 4; });
+    var top = 0;   // the banners now ride inside the pinned block with the Room Status Bar
     var bar = $('vp-rooms'), root = document.documentElement.style;
     root.setProperty('--vp-stick-top', top + 'px');
     root.setProperty('--vp-stick-under', (bar && !bar.hidden && bar.offsetHeight ? top + bar.offsetHeight : 0) + 'px');
@@ -2161,23 +2215,33 @@
         say(st, myPick.multi() ? 'Tick the functions you are doing.' : 'Choose your function first.', 'error');
         (myPick.multi() ? $('vp-my-multi').querySelector('input') : el.myFunc).focus();
       }
-      return;
+      return Promise.reject(new Error('Choose your function first.'));
     }
     say(st, 'Checking in…');
-    call('session.checkin', { date: el.date.value, slot: el.slot.value, room: el.myRoom.value, func: f }).then(function () {
-      ws.checkedIn = el.date.value + '|' + el.slot.value;
+    return call('session.checkin', { date: el.date.value, slot: el.slot.value, room: el.myRoom.value, func: f }).then(function () {
+      ws.checkedIn = el.date.value + '|' + el.slot.value; ws.inRoom = el.myRoom.value; ws.checkedInAs = me ? me.call : '';
       if (!wasIn || !ws.checkinAt) { ws.checkinAt = new Date().toISOString(); ws.lockAt = Date.now() + SESS_ADD; }
       else if (clicked) sessAdd('Update');
       saveWs(); renderReady(); sessRender();
       if (!wasIn) loadSchedule();   // the room's PINs and VEs come with the next list
       say(st, '✓ ' + el.slot.value + ' · ' + el.myRoom.value + ' · ' + f, 'ok');
       $('vp-checkin').textContent = 'Update';
-    }).catch(function (err) { say(st, err.message, 'error'); });
+    }).catch(function (err) { say(st, err.message, 'error'); throw err; });
   }
-  function checkedIn() { return ws.checkedIn === el.date.value + '|' + el.slot.value; }
+  /*
+   * READY, NOT READY and HELP work straight away (owner, 2026-12-15): if you are not checked in to the
+   * room chosen in My room yet, pressing one checks you in first, then turns it on or off.
+   */
+  function ensureIn() {
+    if (checkedIn() && (!ws.inRoom || ws.inRoom === el.myRoom.value)) return Promise.resolve();
+    return checkIn(false) || Promise.reject(new Error('Check in first.'));
+  }
+  // Check-in is kept per browser; on a shared computer it counts only for the VE who checked in.
+  // A check-in saved before 2026-12-15 has no call sign and still counts.
+  function checkedIn() { return ws.checkedIn === el.date.value + '|' + el.slot.value && (!ws.checkedInAs || !me || ws.checkedInAs === me.call); }
   $('vp-checkin').addEventListener('click', function () {
     if (checkedIn()) vetaskToday('update');   // Update brings the date to today
-    checkIn(false, true);
+    var p1 = checkIn(false, true); if (p1) p1.catch(function () {});
   });
 
   /* ------------------------------------------------------------------
@@ -2252,8 +2316,20 @@
 
   /* A refresh brings the loaded applicant's age and times from everywhere else. */
   function syncLoaded() {
+    // EVICT: anyone working with the applicant lets go of them (Setup pane, Exam Details).
+    if (suOpen) {
+      var sb = bookings.filter(function (x) { return x.id === suOpen.id; })[0];
+      if (sb && sb.evictedAt && (!ws.suAt || sb.evictedAt > ws.suAt)) suClose();
+    }
     if (!ws.bookingId) return;
     var b = bookings.filter(function (x) { return x.id === ws.bookingId; })[0]; if (!b) return;
+    if (b.evictedAt && b.evictedAt > (ws.loadedAt || '')) {
+      var who = el.applicant.value.trim() || b.name;
+      newApplicant();
+      say(el.status, who + ' was evicted by an Admin. Load them again to continue.', 'error');
+      logEvent('evicted', 'Applicant evicted', who);
+      return;
+    }
     // A Team Lead force-stopped this exam's timer, or marked it Complete / Done: stop here too, keeping the time.
     if (ws.recId && b.recId === ws.recId && ws.sw && ws.sw.since && (b.forced || b.status === 'Done')) {
       ws.sw = { acc: b.forced ? b.forced.secs : Math.round(swElapsed()), since: null };   // seconds
@@ -2315,13 +2391,13 @@
     ws.myRoom = el.myRoom.value; ws.myFunc = myPick.multi() ? (myPick.get() || 'MULTI') : myPick.get(); ws.mySign = false;
     if (!ws.recId && !ws.bookingId) { el.examRoom.value = el.myRoom.value; ws.examRoom = el.myRoom.value; }
     saveWs(); applyLayout(); renderInfo(); renderReady();
-    if (checkedIn()) checkIn(true);
+    if (checkedIn()) { var p0 = checkIn(true); if (p0) p0.catch(function () {}); }
   }
   el.myRoom.addEventListener('change', onMyFunc);
   /*
    * Keep My Session Settings (owner, 2026-12-09): ticked, a sign-in keeps the room, function
-   * and screen last used; clear (the default), every sign-in starts at RM0, VELP and the
-   * screen that matches it, Standard. Kept per browser, beside Check In.
+   * and screen last used; clear (the default), every sign-in applies the role's defaults
+   * (loginDefaults, owner 2026-12-15). Kept per browser, beside Check In.
    */
   $('vp-checkin').parentNode.insertAdjacentHTML('beforeend', '<label class="dash-check vp-keep-session">' +
     '<input type="checkbox" id="vp-keep-session"> Keep my session settings</label>');
@@ -2330,12 +2406,6 @@
     settings.keepSession = e.currentTarget.checked; saveSettings(['keepSession']);
     logEvent('keep-session', settings.keepSession ? 'Keeps session settings' : 'Session settings reset at sign-in', '');
   });
-  function sessionDefaults() {
-    el.myRoom.value = 'RM0';
-    myPick.set('VELP');
-    $('vp-layout').value = ''; ws.layout = '';
-    onMyFunc();
-  }
   el.myRoom.addEventListener('change', function () { try { renderRooms(); } catch (e) {} });
   if ($('vp-my-func')) $('vp-my-func').addEventListener('change', function () { try { renderRooms(); } catch (e) {} });   // HELP reasons follow the room you are in
   if (checkedIn()) { $('vp-checkin').textContent = 'Update'; say($('vp-checkin-status'), '✓ Checked in', 'ok'); }
@@ -2365,6 +2435,34 @@
     arrange(); jumpPending = true; renderSchedule(); renderInfo(); suShow();
   }
   $('vp-layout').addEventListener('change', function () { ws.layout = $('vp-layout').value; saveWs(); applyLayout(); });
+  /*
+   * Sign-in defaults (owner, 2026-12-15): today's date, the session running now, RM0, and per role:
+   *   Overlord     ADMN  Overlord screen      Super Admin  ADMN  Super Admin screen
+   *   Admin        VELP  Admin screen         Team Lead    VELP  Standard layout
+   *   VE           VELP  Standard layout
+   * Applied at every sign-in, and on the first visit of a new day. Someone already checked in to
+   * today's current session keeps the room and function they checked in with.
+   */
+  var LOGIN_DEFAULTS = { 'Overlord': ['ADMN', 'ol'], 'Super Admin': ['ADMN', 'sa'], 'Admin': ['VELP', 'ad'], 'Team Lead': ['VELP', 'standard'], 'VE': ['VELP', 'standard'] };
+  function loginDefaults() {
+    if (!me) return;
+    var d = LOGIN_DEFAULTS[ROLE_ALIAS[me.role] || me.role] || LOGIN_DEFAULTS.VE, now = new Date(nowMs()), today = centralDate(now);
+    if (el.date.value !== today) { el.date.value = today; el.date.dispatchEvent(new Event('change')); }
+    var s = sessionFor(now);
+    if (el.slot.value !== s && el.slot.querySelector('option[value="' + s + '"]')) { el.slot.value = s; el.slot.dispatchEvent(new Event('change')); }
+    // Keep my session settings (owner, 2026-12-09), when ticked, keeps the room, function and screen.
+    var keep = !!settings.keepSession;
+    if (!checkedIn() && !keep) {
+      if (el.myRoom.querySelector('option[value="RM0"]')) el.myRoom.value = 'RM0';
+      myPick.set(d[0]);
+      onMyFunc();
+    }
+    if (!keep) { $('vp-layout').value = d[1]; ws.layout = d[1]; }
+    ws.defaultsDay = today; saveWs();
+    screenOptions(); applyLayout();
+    try { renderRooms(); } catch (e) {}
+    try { renderMyRoom(); } catch (e) {}
+  }
 
   /*
    * Function and room for this one exam. loaded = true when this VE loads the
@@ -2432,7 +2530,7 @@
     var log = (lb && lb.examLog) || [];
     if (log.length) rows.push(['Exam record', '<ol class="vp-elog">' + log.slice(-8).map(function (x) {
       var lab = { 'load-review': 'Loaded for review', 'start': 'Start ' + x.exam, 'start-courtesy': 'Start ' + x.exam + ' (courtesy)', 'override': 'OVERRIDE: start ' + x.exam,
-        'complete': 'Marked ' + x.reason, 'force-stop': 'Force Stop Timer' }[x.action] || x.action;
+        'complete': 'Marked ' + x.reason, 'force-stop': 'Force Stop Timer', 'evict': 'EVICTED', 'disposition': 'Disposition: ' + x.reason }[x.action] || x.action;
       return '<li class="vp-elog__' + esc(x.action) + '"><span class="mono">' + esc(centralClock(x.at)) + '</span> <strong>' + esc(lab) + '</strong> · ' + esc(x.by) + (x.role ? ' (' + esc(x.role) + ')' : '') +
         (x.verbal ? ' · applicant said ready' : '') + (x.explain ? '<span class="vp-elog__why">' + esc(x.explain) + '</span>' : '') +
         (x.prev ? '<span class="vp-elog__prev">' + esc(prevText(x.prev)) + '</span>' : '') + '</li>';
@@ -2598,8 +2696,10 @@
       // (owner, 2026-12-12: rooms "kept changing back" while practicing).
       var stale = asked < roomsDirtyAt || roomsPending > 0;
       if (stale) {
-        var was = {}; bookings.forEach(function (b) { was[b.id] = b.where; });
-        (res.bookings || []).forEach(function (b) { if (b.id in was) b.where = was[b.id]; });
+        // A refresh that left before a room change or MOVE came back after it: it would show the applicant
+        // where they were (and drop them from the tracker for a moment). Keep what is on screen and ask again.
+        clearTimeout(loadSchedule.again); loadSchedule.again = setTimeout(loadSchedule, 800);
+        return;
       }
       bookings = res.bookings || [];
       bookings.forEach(function (b) { b.session = slotCode(b.session); });
@@ -2607,8 +2707,8 @@
       if (res.stops) veStops = res.stops;
       applyStop(res.stopped || null);
       syncLoaded();
-      if (suOpen) { var so = bookings.filter(function (x) { return x.id === suOpen.id; })[0]; if (so) { suOpen = so; suLockRender(so); } }
-      if (res.rooms && !stale) { rooms = res.rooms; roomsFor = el.date.value + '|' + el.slot.value; }
+      if (suOpen) { var so = bookings.filter(function (x) { return x.id === suOpen.id; })[0]; if (so) { suOpen = so; if (typeof suLockRender === 'function') suLockRender(so); } }
+      if (res.rooms && !stale) { rooms = res.rooms; roomsFor = el.date.value + '|' + el.slot.value; try { fxCheck(); } catch (e) {} }
       // A Team Lead or Admin may enter the SQ after the VE loaded the applicant.
       if (ws.bookingId && !sqValue()) {
         var mineB = bookings.filter(function (b) { return b.id === ws.bookingId; })[0];
@@ -2691,7 +2791,7 @@
         ? ' <span class="vp-live" data-mine="' + (isMine ? 1 : 0) + '" data-acc="' + (b.run ? Math.round(b.run.acc || 0) : 0) + '" data-since="' + (b.run && b.run.since ? b.run.since : '') + '">' +
           '<span class="vp-live__dot" aria-hidden="true"></span><span class="vp-live__t mono">' + fmtDur(isMine ? swElapsed() : liveSec(b.run)) + '</span><span class="vp-live__s"></span></span>'
         : '';
-      var st = b.status === 'In progress' ? pill(testingLabel(b), 'progress') + live +
+      var st = b.status === 'In progress' ? (b.forced ? pill((b.ve === (me && me.call) ? 'You' : b.ve) + ' stopped', 'inactive') : pill(testingLabel(b), 'progress')) + live +
           (b.forced ? ' <span class="vp-forced" title="Force-stopped by ' + esc(b.forced.by) + '">⏹ stopped by ' + esc(b.forced.by) + '</span>' : '')
         : b.status === 'Done' ? pill((b.doneLabel || 'Done') + ' · ' + b.ve, 'verified')
         // A disposition closed the active session without an exam (owner, 2026-12-15).
@@ -2803,6 +2903,7 @@
     // BUG-01: Loading is the start of testing as far as the schedule is concerned, stopwatch or not.
     if (same) { ws.recId = same.id; ws.started = same.started; ws.sw = same.sw; }
     else { ws.recId = uid(); ws.started = new Date().toISOString(); ws.recSent = false; ws.startAuth = null; }
+    ws.loadedAt = new Date().toISOString();   // an EVICT after this unloads it
     // Loading is not starting (owner, 2026-12-15): nothing goes on the exam record until START.
     syncExam(); saveWs(); renderMeta(); renderSchedule(); loadObs(); assignMe(true); applyLayout();
     logEvent('load', 'Loaded applicant', b.name + ' · ' + (opts.mode === 'review' ? 'Review Purposes Only' : 'Start ' + x) + ' · ' + sessionLabel(b.session) + ' ' + centralClock(b.start));
@@ -3029,7 +3130,8 @@
     suHeader();
   }
   function suFill(b) {
-    try { suLockRender(b); moveRender(); } catch (e) {}
+    if (typeof suLockRender === 'function') try { suLockRender(b); } catch (e) {}
+    if (typeof moveRender === 'function') try { moveRender(); } catch (e) {}
     var su = suLatest(b), d = Object.assign({}, suBase(b), { origin: 'D', code: 'F', vec: 'ARRL', astatus: 'Scheduled' }, su ? su.data : {});
     // A finished exam starts clear: no room, no Mode, Setup Status back to F, not Testing.
     if (b.status === 'Done') { d.aroom = ''; d.aphase = ''; d.code = 'F'; if (d.astatus === 'Testing') d.astatus = 'Scheduled'; }
@@ -3061,7 +3163,7 @@
     say($('vp-su-status'), last ? 'Last SET by ' + (last.byName || last.by) + ' ' + last.by + ', ' + centralClock(last.at) + ' CT' : 'Not SET yet', last ? 'ok' : '');
   }
   function suPick(b, quiet) {
-    suOpen = b; ws.suId = b.id; saveWs();
+    suOpen = b; ws.suId = b.id; ws.suAt = new Date().toISOString(); saveWs();
     $('vp-su-empty').hidden = true; $('vp-su-form').hidden = false;
     suFill(b); suWas(); renderSchedule();
     if (!quiet) {
@@ -3089,7 +3191,7 @@
   // Observation alarm and its banner reach everyone in that layout. An Overlord's alarms
   // last 1 second, and their Silence All leaves only the flashing.
   var TK_CLOSED = ['Cancelled', 'Rescheduled', 'Duplicate', 'Dismissed', 'Terminated', 'No Show', 'Complete', 'Done', 'Finished'];
-  var TK_GROUP = { obs: 0, wr: 1, ts: 2, setup: 3, other: 4 };
+  var TK_GROUP = { obs: 0, wr: 1, ts: 2, setup: 3, test: 4, other: 5 };
   var tkRows = [];
   ws.tkFired = ws.tkFired || {};
   ws.tkAck = ws.tkAck || {};
@@ -3113,17 +3215,30 @@
     return new Date(at).getTime();
   }
   function tkGroup(d) {
-    return d.aphase === 'Observation' ? 'obs' : d.aroom === 'WR' ? 'wr' : d.aphase === 'Tech Support' ? 'ts' : d.aphase === 'Setup' ? 'setup' : 'other';
+    return d.aphase === 'Testing' ? 'test' : d.aphase === 'Observation' ? 'obs' : d.aroom === 'WR' ? 'wr' : d.aphase === 'Tech Support' ? 'ts' : d.aphase === 'Setup' ? 'setup' : 'other';
+  }
+  /*
+   * One state per applicant in the tracker (owner, 2026-12-15): while their exam is running they are
+   * Testing, whatever Mode Setup last had; otherwise the Mode they were moved to. Never Waiting and
+   * Testing at once.
+   */
+  function tkData(b, su) {
+    var d = Object.assign({}, su.data);
+    if (b.status === 'In progress' && !b.forced) { d.aphase = 'Testing'; if (d.aroom === 'WR') d.aroom = (b.where && b.where.room) || ''; }
+    return d;
   }
   function tkBuild() {
     var day = el.date.value;
     tkRows = bookings.filter(function (b) {
       var su = suLatest(b);
       if (!su || b.date !== day || finished(b) || b.status === 'Pending') return false;
+      // Force Stop takes the applicant out of the tracker (owner, 2026-12-15). A SET after the stop
+      // (a new Room or Mode) brings them back.
+      if (b.forced && (!b.forced.at || new Date(su.at).getTime() <= new Date(b.forced.at).getTime())) return false;
       return (su.data.aroom || su.data.aphase) && su.data.aphase !== 'Departed' && TK_CLOSED.indexOf(su.data.astatus) < 0;
     }).map(function (b) {
-      var su = suLatest(b);
-      return { b: b, d: su.data, g: tkGroup(su.data), since: tkSince(b), key: b.id + '|' + su.at };
+      var su = suLatest(b), d = tkData(b, su);
+      return { b: b, d: d, g: tkGroup(d), since: tkSince(b), key: b.id + '|' + su.at };
     }).sort(function (x, y) {
       if (x.g !== y.g) return TK_GROUP[x.g] - TK_GROUP[y.g];
       if (x.g === 'wr') return x.b.start < y.b.start ? -1 : x.b.start > y.b.start ? 1 : 0;
@@ -3137,7 +3252,7 @@
     if (!$('vp-side').hidden) {
       $('vp-tk-empty').hidden = !!tkRows.length;
       $('vp-tk-count').textContent = tkRows.length ? tkRows.length + ' tracked' : '';
-      var TK_LABEL = { obs: 'Observation', wr: 'Waiting Room', ts: 'Tech Support', setup: 'Setup', other: 'Other' };
+      var TK_LABEL = { obs: 'Observation', wr: 'Waiting Room', ts: 'Tech Support', setup: 'Setup', test: 'Testing', other: 'Other' };
       $('vp-tk-list').innerHTML = tkRows.map(function (r, i) {
         var b = r.b, d = r.d, sq = d.sq || b.sq, code = d.code || 'F';
         // A divider line, with the group's name, where each group starts.
@@ -3150,7 +3265,7 @@
           '<span class="vp-tk__facts">' + bookingChip(b) + (b.exams.length ? examBadges(b.exams) : '') +
             '<span class="vp-tk__mode">' + esc((d.aphase || '—').toUpperCase()) + '</span>' +
             '<span>SQ ' + (sq ? esc(sqText(sq)) : '<span class="vp-sqtag is-needed">Needed</span>') + '</span>' +
-            '<span>Age ' + ageHtml(b.age != null ? b.age : d.age ? +d.age : null) + '</span>' + astatusTag(astatusOf(b)) +
+            '<span>Age ' + ageHtml(b.age != null ? b.age : d.age ? +d.age : null) + '</span>' +   // the Mode above is the state; no second status here
             '<span title="' + (d.origin === 'F' ? 'International' : 'Domestic') + '">' + originShort(d) + '</span>' +
             // Setup Status letter in bold, then the trouble flag in brackets: "F · Foxtrot [TTA]".
             '<span title="Setup Status"><strong>' + esc(code) + '</strong> · ' + esc(SETUP_CODE[code]) +
@@ -3389,7 +3504,7 @@
     bar.classList.toggle('is-lead', lead);
     bar.innerHTML = rooms.map(function (r) {
       // A room with no task is always off (WR excepted: it follows the Zoom). An applicant in it lights it.
-      var people = occ[r.room] || [], on = (r.room === 'WR' ? r.on : r.on && !!r.task) || people.length > 0;
+      var people = occ[r.room] || [], on = (r.room === 'WR' ? r.on : r.on && !!r.task) || people.length > 0 || !!r.ready || !!r.notReady || !!r.help;   // READY / NOT READY / HELP light it
       var names = people.map(function (b) { var s = suLatest(b); return (s && suName(s.data)) || b.name; });
       var kind = ROOM_TASK_CLASS[r.task] || '';
       var cls = 'vp-room' + (on ? ' is-on' : ' is-off') + (r.room === 'WR' ? ' vp-room--wr' : '') + (kind ? ' vp-room--' + kind : '') +
@@ -3428,7 +3543,8 @@
   var READY_TASKS = ['Testing', 'Tech Support'];
   /** Super Admin and Overlord run the Room Status Bar (owner, 2026-12-12). */
   function roomBoss() { return can('rooms.set'); }
-  function roomReady(r, people) { return !!(r.ready && !r.notReady && r.on && READY_TASKS.indexOf(r.task) >= 0 && !(people || []).length); }
+  // READY flashes while marked and empty; it no longer needs a task (owner, 2026-12-15: READY must just work as a toggle).
+  function roomReady(r, people) { return !!(r.ready && !r.notReady && !(people || []).length); }
   /** My Session's READY button, and READY beside the room in Setup's Room list. */
   function renderReady(occ) {
     occ = occ || roomOccupants();
@@ -3436,17 +3552,19 @@
     var mine = /^RM\d{1,2}$/.test(el.myRoom.value) ? 'R' + el.myRoom.value.slice(2) : '';
     var r = rooms.filter(function (x) { return x.room === mine; })[0];
     var ready = !!(r && roomReady(r, occ[mine]));
-    var canReady = !!(r && checkedIn() && r.on && READY_TASKS.indexOf(r.task) >= 0 && !(occ[mine] || []).length);
+    // A toggle (owner, 2026-12-15): usable whenever you are checked in to a room; press again to turn it off.
+    var canReady = !!(r && (ready || !(occ[mine] || []).length));
     btn.textContent = ready ? 'READY ' + mine + ' ✓' : 'READY ' + (mine || '');
     setToggle(btn, ready);
     btn.disabled = !canReady;
     btn.classList.toggle('is-ready', ready);
-    btn.title = ready ? mine + ' is READY (' + (r.readyBy || '') + '). Press again to mark it READY again; an Overlord turns it off.'
-      : !checkedIn() ? 'Check in to your room first.'
-      : !r || !r.on || READY_TASKS.indexOf(r.task) < 0 ? mine + ' must be set to Testing or Tech Support (by an Overlord or Super Admin) before it can be READY.'
+    btn.title = ready ? mine + ' is READY (' + (r.readyBy || '') + '). Press again to turn READY off.'
+      : !r ? 'Choose your room in My room.'
       : r.notReady ? mine + ' is NOT READY (' + (r.notReadyWhy || '') + '). Press READY when the room is back.'
-      : (occ[mine] || []).length ? mine + ' has an applicant in it.' : 'Mark ' + mine + ' READY for an applicant.';
+      : (occ[mine] || []).length ? mine + ' has an applicant in it.' : 'Mark ' + mine + ' READY for an applicant. Press again to turn it off.';
     try { moveRender(); } catch (e) {}
+    qsa('[data-fx="zip"]').forEach(function (n) { n.hidden = !can('fx.zip'); });         // Admin and up
+    qsa('[data-fx="popcorn"]').forEach(function (n) { n.hidden = !can('fx.popcorn'); }); // Admin and up
     var hb = $('vp-help');
     if (hb) {
       var hOn = !!(r && r.help);
@@ -3458,10 +3576,10 @@
     }
     var nb = $('vp-notready'), nr = !!(r && r.notReady);
     if (nb) {   // the page in service before 2026-12-13 has no NOT READY
-      nb.disabled = !(mine && checkedIn());
+      nb.disabled = !mine;
       setToggle(nb, nr); nb.classList.toggle('is-notready', nr);
       nb.textContent = nr ? 'NOT READY ✓' : 'NOT READY';
-      nb.title = !mine || !checkedIn() ? 'Check in to your room first.' : nr ? 'NOT READY: ' + (r.notReadyWhy || '') + '. Press again to change the reason; press READY when the room is back.'
+      nb.title = !mine ? 'Choose your room in My room.' : nr ? 'NOT READY: ' + (r.notReadyWhy || '') + '. Press again to turn NOT READY off.'
         : 'Mark ' + mine + ' NOT READY (bio break, not enough VEs…). A reason is required.';
     }
     renderMyRoom();
@@ -3540,6 +3658,8 @@
   if ($('vp-nr-dlg')) {
   $('vp-notready').addEventListener('click', function () {
     var room = myRoomId(); if (!room) { say($('vp-checkin-status'), 'Choose your room and check in first.', 'error'); return; }
+    var rr = rooms.filter(function (x) { return x.room === room; })[0];
+    if (rr && rr.notReady) { ensureIn().then(function () { setNotReady(room, false, ''); }).catch(function () {}); return; }   // a toggle: press again to clear it
     $('vp-nr-room').textContent = room.replace('R', 'RM'); $('vp-nr-why').value = ''; $('vp-nr-msg').textContent = '';
     $('vp-nr-dlg').hidden = false; $('vp-nr-why').focus();
   });
@@ -3550,11 +3670,17 @@
     var why = $('vp-nr-why').value.trim();
     if (!why) { $('vp-nr-msg').textContent = 'A reason is required.'; $('vp-nr-why').setAttribute('aria-invalid', 'true'); $('vp-nr-why').focus(); return; }
     $('vp-nr-why').removeAttribute('aria-invalid');
-    $('vp-nr-dlg').hidden = true; setNotReady(myRoomId(), true, why);
+    $('vp-nr-dlg').hidden = true;
+    ensureIn().then(function () { setNotReady(myRoomId(), true, why); }).catch(function () {});
   });
   }
   // Every press marks READY (again); the latest press is the one kept.
-  if ($('vp-ready')) $('vp-ready').addEventListener('click', function () { setReady('R' + el.myRoom.value.slice(2), true); });
+  // READY is a toggle (owner, 2026-12-15): on, and press again for off.
+  if ($('vp-ready')) $('vp-ready').addEventListener('click', function () {
+    var room = myRoomId(); if (!room) return;
+    var r = rooms.filter(function (x) { return x.room === room; })[0], on = !(r && r.ready && !r.notReady);
+    ensureIn().then(function () { setReady(room, on); }).catch(function () {});
+  });
   function roomSet(room, change) {
     var r = rooms.filter(function (x) { return x.room === room; })[0]; if (!r) return;
     var before = Object.assign({}, r);
@@ -3571,7 +3697,12 @@
     if (nrc) { setNotReady(nrc.getAttribute('data-room-nrclear'), false, ''); return; }
     var menuBtn = e.target.closest('[data-room-menu]');
     if (menuBtn) { roomMenu(menuBtn); return; }
-    var b = e.target.closest('[data-room]'); if (!b || !roomBoss()) return;
+    var b = e.target.closest('[data-room]'); if (!b) return;
+    // Opening and closing a room is Super Admin and up; Admin opens and closes Room 0 only (owner, 2026-12-15).
+    if (!roomBoss()) {
+      if (can('rooms.status') && b.getAttribute('data-room') !== 'R0') say($('vp-checkin-status'), 'Only a Super Admin or Overlord opens or closes ' + b.getAttribute('data-room') + '. Use ▾ to change the status of an open room.', 'error');
+      if (!(can('rooms.status') && b.getAttribute('data-room') === 'R0')) return;
+    }
     $('vp-rooms-menu').hidden = true;
     var room = b.getAttribute('data-room'), r = rooms.filter(function (x) { return x.room === room; })[0];
     var occupied = (roomOccupants()[room] || []).length;
@@ -3582,18 +3713,20 @@
   });
   function roomMenu(btn) {
     var room = btn.getAttribute('data-room-menu'), r = rooms.filter(function (x) { return x.room === room; })[0], m = $('vp-rooms-menu');
-    var admin = roomBoss(), people = canMoveHere() ? roomOccupants()[room] || [] : [];   // whoever may MOVE takes someone out
+    // Admin (2026-12-15): every status of Room 0, and the status of any other room that is already open.
+    var boss = roomBoss(), adm = !boss && can('rooms.status') && (room === 'R0' || !!r.on);
+    var admin = boss || adm, people = canMoveHere() ? roomOccupants()[room] || [] : [];   // whoever may MOVE takes someone out
     var opt = function (task, label, ok) {
-      return '<button type="button" role="menuitemradio" aria-checked="' + (r.task === task) + '" data-room-task="' + esc(task) + '"' + (ok ? '' : ' disabled title="Only an Super Admin or Overlord sets the indicators"') + '>' +
+      return '<button type="button" role="menuitemradio" aria-checked="' + (r.task === task) + '" data-room-task="' + esc(task) + '"' + (ok ? '' : ' disabled title="Only a Super Admin or Overlord closes this room"') + '>' +
         (r.task === task ? '✓ ' : '') + label + '</button>';
     };
     var help = can('room.help') ? '<button type="button" role="menuitem" class="vp-menu-help" data-room-menu-help="' + (r.help ? '' : '1') + '">' +
       (r.help ? 'Clear HELP NEEDED (' + esc(r.helpBy || '') + ')' : '🚨 HELP NEEDED in ' + room) + '</button>' : '';
     m.innerHTML = '<p class="vp-rooms-menu__h">' + room + '</p>' + help +
-      (admin ? opt('', 'No task', r.task !== 'Observation' || admin) + opt('Observation', 'Observation', admin) + opt('Setup', 'Setup', true) +
+      (admin ? opt('', 'No task', boss || room === 'R0') + opt('Observation', 'Observation', admin) + opt('Setup', 'Setup', true) +
         opt('Tech Support', 'Tech Support', true) + opt('Testing', 'Testing', true) + opt('Reserved', 'Reserved', true) : '') +
-      (r.ready && admin ? '<button type="button" role="menuitem" data-room-menu-unready>Turn off READY</button>' : '') +
-      (r.notReady && admin ? '<button type="button" role="menuitem" data-room-menu-nrclear>Clear NOT READY (' + esc(r.notReadyWhy || '') + ')</button>' : '') +
+      (r.ready && boss ? '<button type="button" role="menuitem" data-room-menu-unready>Turn off READY</button>' : '') +
+      (r.notReady && boss ? '<button type="button" role="menuitem" data-room-menu-nrclear>Clear NOT READY (' + esc(r.notReadyWhy || '') + ')</button>' : '') +
       people.map(function (b) {
         var s = suLatest(b), nm = (s && suName(s.data)) || b.name;
         return '<button type="button" role="menuitem" data-room-out="' + esc(b.id) + '">Take ' + esc(nm) + ' out of ' + room + '</button>';
@@ -3846,7 +3979,7 @@
       return loadSchedule();
     }).then(function () {
       var nb = bookings.filter(function (x) { return x.id === b.id; })[0];
-      if (nb) { suOpen = nb; suFill(nb); suWas(); suLockRender(nb); }
+      if (nb) { suOpen = nb; suFill(nb); suWas(); if (typeof suLockRender === 'function') suLockRender(nb); }
       // The VE who has this applicant loaded picks the changes up on their next Load.
       if (ws.bookingId === b.id && nb) { var su = suLatest(nb); ws.meta.setup = su; saveWs(); renderInfo(); }
     }).catch(function (err) {
@@ -3963,6 +4096,7 @@
   }
   function moveRender() {
     var b = $('vp-su-move'); if (!b) return;
+    if ($('vp-su-evict')) $('vp-su-evict').hidden = !can('evict');
     var ok = canMoveHere();
     b.hidden = !ok;
     $('vp-su-movehint').textContent = ok ? 'Room and Mode change only with MOVE.' : 'Room and Mode change only with MOVE (Admin and up, or VE task ZOOM, ADMN or ASET).';
@@ -3971,6 +4105,17 @@
     var b = suOpen; if (!b) return;
     var room = $('vp-su-aroom').value, mode = $('vp-su-aphase').value, st = $('vp-su-status');
     var su = suLatest(b), nm = (su && suName(su.data)) || b.name;
+    // A room that is not open (owner, 2026-12-15): say so before moving anyone into it.
+    var rr = room && mode !== 'Departed' ? rooms.filter(function (x) { return x.room === room; })[0] : null;
+    var open = !rr || (room === 'WR' ? rr.on : rr.on && !!rr.task);
+    if (!open && !b._moveAnyway) {
+      ask(room + ' is not open', '<p><strong>' + esc(room) + '</strong> is not open' + (room === 'WR' ? ' (the Zoom waiting room is off)' : ' (it has no task set on the Room Status Bar)') +
+        '. Move ' + esc(nm) + ' there anyway?</p>' + (roomBoss() ? '<p>You can open it with ▾ on the room first.</p>' : '<p>An Overlord or Super Admin opens rooms.</p>'), 'Move anyway').then(function (ok) {
+        if (!ok) { say(st, room + ' is not open. ' + nm + ' was not moved.', 'error'); return; }
+        b._moveAnyway = true; $('vp-su-move').click(); b._moveAnyway = false;
+      });
+      return;
+    }
     roomsSend('applicant.move', { bookingId: b.id, date: b.date, slot: b.session, applicant: nm, room: room, aphase: mode }).then(function (res) {
       if (res.rooms) { rooms = res.rooms; renderRooms(); }
       say(st, 'Moved ' + nm + ' to ' + (mode === 'Departed' ? 'Departed' : room || 'no room') + (mode && mode !== 'Departed' ? ' · ' + mode : '') + '.', 'ok');
@@ -3993,6 +4138,154 @@
     var c = e.target.closest('[data-corr]'); if (!c) return;
     e.preventDefault(); e.stopPropagation();
     ask('Exam correction', '<p style="white-space:pre-line">' + esc(c.getAttribute('title')) + '</p>', 'OK', true);
+  });
+  /* ------------------------------------------------------------------
+   * Special Functions (owner, 2026-12-15): every VE, at the bottom of the screen.
+   * ------------------------------------------------------------------ */
+  // The Zip It! picture (owner, 2026-12-15) is carried inside the encrypted page (window.PARC_ZIP_IMG),
+  // never as a public file on the site. Without it the drawn ZIP IT! below stands in.
+  var ZIP_IMG = window.PARC_ZIP_IMG || '';
+  var ZIP_SVG = '<svg viewBox="0 0 320 200" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Zip it">' +
+    '<rect x="10" y="10" width="300" height="180" rx="24" fill="#1d1d1d"/>' +
+    '<rect x="30" y="88" width="260" height="24" rx="6" fill="#2b2b2b" stroke="#888" stroke-width="2"/>' +
+    (function () { var t = ''; for (var i = 0; i < 24; i++) t += '<rect x="' + (36 + i * 10.6) + '" y="' + (i % 2 ? 92 : 100) + '" width="7" height="8" fill="#d8d8d8"/>'; return t; })() +
+    '<rect x="140" y="80" width="40" height="40" rx="8" fill="#c9c9c9" stroke="#666" stroke-width="2"/>' +
+    '<rect x="150" y="118" width="20" height="44" rx="8" fill="#c9c9c9" stroke="#666" stroke-width="2"/>' +
+    '<text x="160" y="58" text-anchor="middle" font-family="Arial Black, Arial, sans-serif" font-size="40" fill="#E00000">ZIP IT!</text></svg>';
+  function fxLayer() { var l = $('vp-fxlayer'); if (!l) return null; l.innerHTML = ''; l.hidden = false; return l; }
+  function fxDone(l) { l.hidden = true; l.innerHTML = ''; }
+  function zipIt() {
+    var l = fxLayer(); if (!l) return;
+    var box = document.createElement('div');
+    box.className = 'vp-fx-zip';
+    box.innerHTML = ZIP_IMG ? '<img src="' + esc(ZIP_IMG) + '" alt="Zip it">' : ZIP_SVG;
+    l.appendChild(box);
+    // From very small to large, then gone: once (CSS animation vp-zip, 2.6 s).
+    box.addEventListener('animationend', function () { fxDone(l); });
+    setTimeout(function () { if (!l.hidden) fxDone(l); }, 3500);
+  }
+  /* Popcorn: kernels pop and fly up on a canvas over the screen for a few seconds. */
+  function popcorn() {
+    var l = fxLayer(); if (!l) return;
+    var cv = document.createElement('canvas'), ctx = cv.getContext('2d');
+    var W = cv.width = window.innerWidth, H = cv.height = window.innerHeight; l.appendChild(cv);
+    var pops = [], t0 = performance.now(), DUR = 4500;
+    function kernel(t) {
+      return { x: W * (0.15 + Math.random() * 0.7), y: H + 20, vx: (Math.random() - 0.5) * 7, vy: -(9 + Math.random() * 11),
+        r: 12 + Math.random() * 14, rot: Math.random() * 6, vr: (Math.random() - 0.5) * 0.3, born: t, puffs: 3 + (Math.random() * 3 | 0) };
+    }
+    function drawPop(p) {
+      ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.rot);
+      for (var i = 0; i < p.puffs; i++) {
+        var a = i / p.puffs * Math.PI * 2, rx = Math.cos(a) * p.r * 0.45, ry = Math.sin(a) * p.r * 0.45;
+        ctx.beginPath(); ctx.fillStyle = i % 2 ? '#FFFDF4' : '#FFF3CF'; ctx.arc(rx, ry, p.r * 0.62, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = 'rgba(160,120,40,.35)'; ctx.lineWidth = 1.5; ctx.stroke();
+      }
+      ctx.beginPath(); ctx.fillStyle = '#E0A93A'; ctx.arc(p.r * 0.15, p.r * 0.2, p.r * 0.18, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    }
+    function frame(now) {
+      var t = now - t0;
+      if (t < DUR - 1200) for (var k = 0; k < 4; k++) if (Math.random() < 0.55) pops.push(kernel(now));
+      ctx.clearRect(0, 0, W, H);
+      ctx.globalAlpha = t > DUR - 800 ? Math.max(0, (DUR - t) / 800) : 1;
+      pops.forEach(function (p) { p.vy += 0.38; p.x += p.vx; p.y += p.vy; p.rot += p.vr; drawPop(p); });
+      pops = pops.filter(function (p) { return p.y < H + 60; });
+      // a bucket at the bottom
+      ctx.fillStyle = '#C62828'; ctx.beginPath(); ctx.moveTo(W / 2 - 90, H - 140); ctx.lineTo(W / 2 + 90, H - 140); ctx.lineTo(W / 2 + 65, H); ctx.lineTo(W / 2 - 65, H); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#fff'; for (var s2 = -2; s2 <= 2; s2++) { ctx.fillRect(W / 2 + s2 * 30 - 7, H - 140, 14, 140); }
+      ctx.fillStyle = '#C62828'; ctx.font = 'bold 26px Arial'; ctx.textAlign = 'center'; ctx.fillText('POPCORN', W / 2, H - 150);
+      if (t < DUR) requestAnimationFrame(frame); else fxDone(l);
+    }
+    requestAnimationFrame(frame);
+  }
+  document.addEventListener('click', function (e) {
+    var f = e.target.closest('[data-fx]'); if (!f) return;
+    if (!can(f.getAttribute('data-fx') === 'zip' ? 'fx.zip' : 'fx.popcorn')) return;
+    if (f.getAttribute('data-fx') === 'zip') {
+      zipIt();
+      // Everyone checked in to your room sees it too, on their next refresh (owner, 2026-12-15).
+      var go = function () {
+        return call('fx.send', { date: el.date.value, slot: el.slot.value, kind: 'zip' }).then(function (res) {
+          ws.fxSeen = ws.fxSeen || {}; ws.fxSeen[res.id] = Date.now(); saveWs();
+          say($('vp-checkin-status'), 'Zip It! sent to everyone in ' + res.room.replace('R', 'RM') + '.', 'ok');
+        });
+      };
+      (checkedIn() ? go() : ensureIn().then(go)).catch(function (err) { say($('vp-checkin-status'), err.message, 'error'); });
+    } else popcorn();
+    logEvent('fx', 'Special function', f.textContent.trim());
+  });
+  /** A Zip It! sent to my room by someone else plays here once. */
+  function fxCheck() {
+    var mine = myRoomId(); if (!mine || !checkedIn() || !rooms) return;
+    var r = rooms.filter(function (x) { return x.room === mine; })[0];
+    if (r && r.fx) fxPlay(Object.assign({ room: mine }, r.fx));
+  }
+  /** Plays one Zip It! sent to my room, once, whether it came by PULSE or by a full refresh. */
+  function fxPlay(f) {
+    var mine = myRoomId(); if (!f || !f.id || !mine || f.room !== mine || !checkedIn()) return;
+    ws.fxSeen = ws.fxSeen || {};
+    if (ws.fxSeen[f.id]) return;
+    ws.fxSeen[f.id] = Date.now();
+    Object.keys(ws.fxSeen).forEach(function (k) { if (Date.now() - ws.fxSeen[k] > 600000) delete ws.fxSeen[k]; });
+    saveWs();
+    if (f.by === me.call || Date.now() - new Date(f.at).getTime() > 90000) return;
+    if (f.kind === 'zip') zipIt();
+  }
+  /* PULSE (owner, 2026-12-15: actions took too long to reach the other screens). Every 2.5 seconds
+     the screen asks the server one cheap question, answered from its cache without opening a sheet:
+     "has anything changed?" A Zip It! comes back in that same answer and plays at once; any other
+     change starts a full refresh right away instead of waiting for the 15-second one. */
+  var pulseV = null, pulseBusy = false, pulseAgain = false, pulseLoading = false;
+  function pulseRefresh() {
+    if (pulseLoading) { pulseAgain = true; return; }
+    pulseLoading = true;
+    Promise.resolve(loadSchedule()).catch(function () {}).then(function () {
+      pulseLoading = false;
+      if (pulseAgain) { pulseAgain = false; pulseRefresh(); }
+    });
+  }
+  function pulse() {
+    if (!me || pulseBusy || document.visibilityState === 'hidden') return;
+    pulseBusy = true;
+    call('pulse', { date: el.date.value, slot: el.slot.value }).then(function (res) {
+      (res.fx || []).forEach(function (f) { try { fxPlay(f); } catch (e) {} });
+      var changed = pulseV !== null && res.v !== pulseV;
+      pulseV = res.v;
+      if (changed && ((!$('panel-session').hidden) || tkMain() || saOn())) pulseRefresh();
+    }).catch(function () {}).then(function () { pulseBusy = false; });
+  }
+  setInterval(pulse, 2500);
+  /* Food, HRP, GigaParts and PARC: a pane at the very bottom, and a new-tab link (most of these sites
+     refuse to be shown inside another page, and their sign-in only works in their own tab). */
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-site]'); if (!b) return;
+    var url = b.getAttribute('data-site'), name = b.getAttribute('data-name');
+    $('vp-sitepane-name').textContent = name;
+    $('vp-sitepane-open').href = url;
+    $('vp-sitepane-note').textContent = 'If ' + name + ' stays blank below, that site does not allow being shown inside the portal: use Open in a new tab (you stay signed in to your own account there).';
+    $('vp-sitepane-frame').src = url;
+    $('vp-sitepane').hidden = false;
+    $('vp-sitepane').scrollIntoView({ block: 'end', behavior: 'smooth' });
+  });
+  if ($('vp-sitepane-close')) $('vp-sitepane-close').addEventListener('click', function () { $('vp-sitepane').hidden = true; $('vp-sitepane-frame').src = 'about:blank'; });
+
+  /* ---- EVICT (owner, 2026-12-15): Admin and up, after a confirmation. ---- */
+  if ($('vp-su-evict')) $('vp-su-evict').addEventListener('click', function () {
+    var b = suOpen; if (!b) return;
+    var su = suLatest(b), nm = (su && suName(su.data)) || b.name, st = $('vp-su-status');
+    ask('EVICT ' + nm + '?', '<p><strong>' + esc(nm) + '</strong> is taken out of every active screen: their room and Mode are cleared, any VE who has them loaded is unloaded, ' +
+      'and a running exam is stopped and closed (kept on record as Reset). They must be loaded again to continue.</p>' +
+      '<p>Nothing is erased: finished exams, history, notes and corrections stay.</p>', 'EVICT').then(function (ok) {
+      if (!ok) return;
+      call('applicant.evict', { bookingId: b.id, applicant: nm, date: b.date, slot: b.session }).then(function (res) {
+        ws.suAt = new Date(Date.now() + 1000).toISOString(); saveWs();   // the Admin who evicted keeps the Setup pane open
+        roomsTouched();
+        return loadSchedule().then(function () {
+          say(st, nm + ' evicted' + (res.stopped ? '; ' + res.stopped + ' unfinished exam closed' : '') + '. Load them again to continue.', 'ok');
+        });
+      }).catch(function (err) { say(st, err.message, 'error'); });
+    });
   });
   /** Finished for the active dashboard: an exam done, or the session closed by a disposition. */
   function finished(b) {
@@ -4150,12 +4443,12 @@
     }
   }
   el.slot.addEventListener('change', function () { slotCheck(); jumpPending = true; renderSchedule(); renderInfo(); renderPostTo(); loadSchedule(); });
-  // Every 15 seconds, so a stopwatch another VE starts or pauses shows up quickly.
+  // Every 30 seconds as a fallback; PULSE (below fxPlay) brings other screens' changes within a few seconds.
   // In the Main Room layout the list stays fresh on every tab, so the tracker's alarms reach them anywhere.
   setInterval(function () {
     // On the Session tab, or anywhere in the Main Room layout, where the tracker's alarms live.
     if (me && ((!$('panel-session').hidden && document.visibilityState !== 'hidden') || tkMain() || saOn())) loadSchedule();
-  }, 15000);
+  }, 30000);   // a fallback now: PULSE brings changes within a few seconds (2026-12-15)
   document.addEventListener('visibilitychange', function () { if (me && document.visibilityState === 'visible' && !$('panel-session').hidden) loadSchedule(); });
   // Time colours move on their own between refreshes.
 
@@ -5983,7 +6276,10 @@
   setInterval(tick, 1000);
   tick();
   if (DEMO || token) {
-    call('me').then(function (res) { me = res.user; showSignedIn(); flush(); })
+    call('me').then(function (res) {
+      me = res.user; showSignedIn(); flush();
+      if (ws.defaultsDay !== centralDate(new Date(nowMs()))) loginDefaults();   // first visit of a new day
+    })
       .catch(function (err) { if (err.code !== 'auth') showSignIn(err.message); });
   } else {
     showSignIn();
