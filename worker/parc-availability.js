@@ -56,6 +56,9 @@ const SESSIONS = [
 // 'Y' must match data/availability.json and js/schedule.js. Emitting
 // 'YOUTH' here silently broke youth badges and youth-first booking.
 const YOUTH = { letter: 'Y', match: /YOUTH ONLY/i, youth: true };
+// The HandiHam calendar (accessible testing, "Exam Sessions F (HandiHam)"). Always returned, as H;
+// the schedule shows its times only under its "HandiHam sessions only" filter (owner, 2026-12-17).
+const HANDIHAM = { letter: 'H', match: /HandiHam/i, handiham: true };
 
 /* Which sites may call this Worker.
  *
@@ -246,13 +249,13 @@ function corsHeaders(origin) {
 async function resolveEventTypes(includeYouth) {
   const { data: list } = await upstream(
     `https://calendly.com/api/booking/profiles/${PROFILE}/event_types`, PROFILE_FRESH_MS);
-  const wanted = includeYouth ? SESSIONS.concat([YOUTH]) : SESSIONS;
+  const wanted = (includeYouth ? SESSIONS.concat([YOUTH]) : SESSIONS).concat([HANDIHAM]);
   const out = [];
   for (const s of wanted) {
-    // "Exam Sessions F (HandiHam)" also matches /Exam Sessions F\b/: it is the accessible-testing
-    // calendar, booked from its own link, and must never stand in for calendar F (2026-12-17).
-    const hit = list.find((e) => s.match.test(e.name || '') && !/handiham/i.test(e.name || ''));
-    if (hit) out.push({ letter: s.letter, uuid: hit.uuid, slug: hit.slug, name: hit.name, youth: !!s.youth });
+    // "Exam Sessions F (HandiHam)" also matches /Exam Sessions F\b/: it is the HandiHam calendar
+    // (H), and must never stand in for calendar F (2026-12-17).
+    const hit = list.find((e) => s.match.test(e.name || '') && (s.handiham || !/handiham/i.test(e.name || '')));
+    if (hit) out.push({ letter: s.letter, uuid: hit.uuid, slug: hit.slug, name: hit.name, youth: !!s.youth, handiham: !!s.handiham });
   }
   return out;
 }
@@ -320,7 +323,7 @@ export default {
       const slots = [...bucket.values()].sort((a, b) => new Date(a.start) - new Date(b.start));
 
       return reply({
-        sources: types.map((t) => ({ letter: t.letter, slug: t.slug, youth: t.youth })),
+        sources: types.map((t) => ({ letter: t.letter, slug: t.slug, youth: t.youth, ...(t.handiham ? { handiham: true } : {}) })),
         partial: okCount < types.length,   // some calendars failed outright; page can note it
         stale,                             // some came from the fallback copy
         ...(stale ? { checkedAt: new Date(oldest).toISOString() } : {}),

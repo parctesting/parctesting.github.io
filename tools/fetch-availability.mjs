@@ -35,6 +35,8 @@ const SESSIONS = [
   { letter: 'F', match: /Exam Sessions F\b/i,  label: 'Session F' },
   { letter: 'S', match: /Exam Sessions S\b/i,  label: 'Session S' },
   { letter: 'Y', match: /YOUTH ONLY/i,         label: 'Youth', youth: true },
+  // The HandiHam calendar: shown on the schedule only under its own filter (owner, 2026-12-17).
+  { letter: 'H', match: /HandiHam/i,           label: 'HandiHam', handiham: true },
 ];
 
 const days = Number((process.argv.find((a) => a.startsWith('--days=')) || '').split('=')[1]) || 21;
@@ -49,9 +51,9 @@ async function json(url) {
 const list = await json(`https://calendly.com/api/booking/profiles/${PROFILE}/event_types`);
 const types = SESSIONS
   .map((s) => {
-    // "Exam Sessions F (HandiHam)" also matches /Exam Sessions F\b/: it is the accessible-testing
-    // calendar, booked from its own link, and must never stand in for calendar F (2026-12-17).
-    const hit = list.find((e) => s.match.test(e.name || '') && !/handiham/i.test(e.name || ''));
+    // "Exam Sessions F (HandiHam)" also matches /Exam Sessions F\b/: it is the HandiHam calendar
+    // (H), and must never stand in for calendar F (2026-12-17).
+    const hit = list.find((e) => s.match.test(e.name || '') && (s.handiham || !/handiham/i.test(e.name || '')));
     return hit && { ...s, uuid: hit.uuid, slug: hit.slug, name: hit.name };
   })
   .filter(Boolean);
@@ -108,7 +110,7 @@ const out = {
   timezone: TZ,
   days,
   partial: okCount < types.length,
-  sources: publicTypes.map((t) => ({ letter: t.letter, label: t.label, slug: t.slug, youth: false })),
+  sources: publicTypes.map((t) => ({ letter: t.letter, label: t.label, slug: t.slug, youth: false, ...(t.handiham ? { handiham: true } : {}) })),
   slots,
 };
 

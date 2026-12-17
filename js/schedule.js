@@ -30,8 +30,11 @@
   /** Candidates at or under this age are shown youth sessions.
    *  NOTE: ARRL VEC youth eligibility normally stops at UNDER 18. Change this
    *  to 17 if an 18-year-old should not be offered the youth calendar. */
-  // The HandiHam calendar's Calendly slug (see normalize). Booked from its own link only.
+  /* The HandiHam calendar (accessible testing) is session H. Its times show only under the
+     "HandiHam sessions only" filter (owner, 2026-12-17), which ?filter=handiham turns on.
+     The slug is a fallback for a reply that does not mark it (see normalize). */
   var HANDIHAM_SLUGS = ['exam-sessions-e-any-exam-pm-5-2-short-noti-clone'];
+  var ACCOMMODATIONS_URL = 'Online_Handicapped.html';
   var YOUTH_MAX_AGE = 18;
 
   var root = document.getElementById('schedule');
@@ -104,7 +107,7 @@
 
   var state = {
     audience: null, data: null, tz: guessTz(),
-    month: null, selectedDay: null, youthOnly: false, live: false, notBefore: 0,
+    month: null, selectedDay: null, youthOnly: false, handiham: false, live: false, notBefore: 0,
     sessions: {},          // letter -> enabled
     bands: {},             // band id -> enabled
     index: {},             // slot instant, as UTC ISO -> merged slot
@@ -361,14 +364,19 @@
   function normalize(data) {
     if (!data) return data;
     var isYouth = function (l) { return l === 'Y' || l === 'YOUTH'; };
-    /* The HandiHam calendar (accessible testing) is named "Exam Sessions F (HandiHam)", and
-       the Worker built before 2026-12-17 took it for calendar F. Its times are for candidates
-       with an approved accommodation and are booked from the HandiHam link, so they are never
-       shown here, whichever letter a reply gives them. */
-    var handiham = function (x) { return !!x && HANDIHAM_SLUGS.indexOf(x.slug) >= 0; };
-    data.sources = (data.sources || []).filter(function (s) { return !handiham(s); });
+    /* The HandiHam calendar is H, whichever letter a reply gives it. The Worker built on
+       2026-12-17 (morning) took "Exam Sessions F (HandiHam)" for calendar F; a time it labeled
+       F that way is HandiHam, never a general time. */
+    var handiham = function (x) { return !!x && (x.handiham || x.letter === 'H' || HANDIHAM_SLUGS.indexOf(x.slug) >= 0); };
+    var hSeen = false;
+    data.sources = (data.sources || []).filter(function (s) {
+      if (!handiham(s)) return true;
+      if (hSeen) return false;
+      hSeen = true; s.letter = 'H'; s.handiham = true; s.label = 'HandiHam';
+      return true;
+    });
     (data.slots || []).forEach(function (slot) {
-      slot.sessions = (slot.sessions || []).filter(function (x) { return !handiham(x); });
+      (slot.sessions || []).forEach(function (x) { if (handiham(x)) x.letter = 'H'; });
     });
     (data.sources || []).forEach(function (s) {
       if (isYouth(s.letter)) { s.letter = 'Y'; s.youth = true; s.label = s.label || 'Youth'; }
@@ -557,6 +565,29 @@
       });
     }
 
+    /* HandiHam (owner, 2026-12-17): the accessible-testing calendar is a filter on this
+       schedule, not a separate page. On, it shows only HandiHam times, each booking the
+       HandiHam calendar. ?filter=handiham (the Accessible Testing and Accommodations pages)
+       starts with it on. */
+    var hWrap = document.getElementById('filter-handiham-wrap');
+    if (hWrap) {
+      try { state.handiham = new URLSearchParams(location.search).get('filter') === 'handiham'; } catch (e) { /* old browser */ }
+      hWrap.className = 'cal-filter';
+      hWrap.innerHTML =
+        '<span class="cal-filter__label">Accessible testing</span>' +
+        '<div class="chips">' +
+        '<button type="button" class="chip' + (state.handiham ? ' is-on' : '') + '" id="filter-handiham" aria-pressed="' +
+        state.handiham + '">HandiHam sessions only</button></div>';
+      var hBtn = document.getElementById('filter-handiham');
+      hBtn.addEventListener('click', function () {
+        state.handiham = !state.handiham;
+        hBtn.classList.toggle('is-on', state.handiham);
+        hBtn.setAttribute('aria-pressed', String(state.handiham));
+        state.selectedDay = null;   // the first day with times of the chosen kind
+        render();
+      });
+    }
+
     var bBox = document.getElementById('filter-bands');
     bBox.innerHTML = '';
     BANDS.forEach(function (band) {
@@ -655,10 +686,13 @@
       if (t < span.from || t >= span.to || t <= now || t < notBefore) return;
       var d = new Date(t);
       var keep = s.sessions.filter(function (x) { return state.sessions[x.letter]; });
+      /* HandiHam times (H) only under their filter, and then nothing else: a candidate with an
+         approved accommodation books the HandiHam calendar, and nobody else is offered it. */
+      keep = keep.filter(function (x) { return state.handiham ? x.letter === 'H' : x.letter !== 'H'; });
       if (!keep.length) return;
       var k = dayKey(d, state.tz);
       if (k.slice(0, 7) === prefix) state.monthOpen++;
-      if (state.youthOnly) keep = keep.filter(function (x) { return x.letter === 'Y'; });
+      if (state.youthOnly && !state.handiham) keep = keep.filter(function (x) { return x.letter === 'Y'; });
       if (!keep.length) return;
       if (!state.bands[bandOf(hourIn(d, state.tz))]) return;
       (out[k] = out[k] || []).push({ start: s.start, date: d, sessions: keep,
@@ -716,10 +750,16 @@
       html = 'Some sessions for ' + name + ' could not be loaded, so some times may be missing. ' +
         '<button type="button" class="tz-change" id="cal-retry">Try Again</button>, or ' +
         direct('book directly on Calendly') + '.';
+    } else if (!total && !state.monthOpen && state.handiham) {
+      html = 'No HandiHam times are open for ' + name + ' at this time. Select another month, or ' +
+        'turn off HandiHam sessions only to see all examination times.';
     } else if (!total && !state.monthOpen) {
       html = 'No examination times are open for ' + name + ' at this time.';
     } else if (!total) {
       html = 'No times match the selected filters. Change the filters to see more times.';
+    } else if (state.handiham) {
+      html = 'HandiHam sessions are for candidates whose accommodation request has been approved by ' +
+        'email. <a href="' + ACCOMMODATIONS_URL + '">Request an accommodation</a> before booking.';
     } else if (state.audience === 'youth' && !state.youthOnly) {
       /* Says which sessions are open to them, not what they cost. Terms are
          settled at booking; stating them here would invite people to work the
