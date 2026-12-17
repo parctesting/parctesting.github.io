@@ -49,7 +49,9 @@ async function json(url) {
 const list = await json(`https://calendly.com/api/booking/profiles/${PROFILE}/event_types`);
 const types = SESSIONS
   .map((s) => {
-    const hit = list.find((e) => s.match.test(e.name || ''));
+    // "Exam Sessions F (HandiHam)" also matches /Exam Sessions F\b/: it is the accessible-testing
+    // calendar, booked from its own link, and must never stand in for calendar F (2026-12-17).
+    const hit = list.find((e) => s.match.test(e.name || '') && !/handiham/i.test(e.name || ''));
     return hit && { ...s, uuid: hit.uuid, slug: hit.slug, name: hit.name };
   })
   .filter(Boolean);

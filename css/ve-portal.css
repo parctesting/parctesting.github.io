@@ -282,7 +282,9 @@
 @media (max-width: 75rem) {
   .vp-work[data-layout="time"] { grid-template-columns: minmax(19rem, 23rem) minmax(0, 1fr); grid-template-areas: "s1 s2" "s4 s2" "s3 s3" "et et"; }
   .vp-work[data-layout="read"] { grid-template-columns: minmax(17rem, 1fr) minmax(0, 1.4fr); grid-template-areas: "cur cur" "s1 s1" "et et" "s2 s4" "s3 s3"; }
-  .vp-work[data-layout="main"].has-setup { grid-template-columns: minmax(18rem, 1fr) minmax(0, 1.25fr); grid-template-areas: "s2 s2" "su su" "s1 s3" "s4 s4" "et et"; }
+  /* Main Room / Admin / Super Admin / Overlord screens keep Session Applicants beside the
+     Applicant Tracker and Setup down to 64rem (owner, 2026-12-16). */
+  .vp-work[data-layout="main"].has-setup { grid-template-columns: minmax(0, 1fr) minmax(21rem, 25rem); grid-template-areas: "s2 su" "s1 su" "s3 su" "s4 s4" "et et"; }
 }
 @media (max-width: 64rem) {
   .vp-work[data-layout] { grid-template-columns: minmax(0, 1fr); grid-template-areas: "s1" "s2" "s3" "s4" "et"; }
@@ -664,6 +666,9 @@ tr.is-setup > td:first-child { box-shadow: inset 4px 0 0 var(--au-orange), inset
 .vp-tk__room { grid-area: room; font-size: 12pt; font-weight: 800; padding: 0 .45em; border-radius: var(--radius-sm); background: #FFE58A; color: #000; }
 .vp-tk__name { grid-area: name; font-size: 12pt; font-weight: 800; overflow-wrap: anywhere; }
 .vp-tk__timer { grid-area: timer; font-weight: 700; }
+/* Total time present, very small under the room timer (2026-12-16). */
+.vp-tk__timer { display: flex; flex-direction: column; align-items: flex-end; line-height: 1.1; }
+.vp-tk__total { font-size: 9px; font-weight: 600; opacity: .75; letter-spacing: .02em; }
 .vp-tk__facts { grid-area: facts; display: flex; flex-wrap: wrap; align-items: center; gap: 2px var(--sp-2); font-size: var(--step--1); }
 /* Highlights: WR light blue, Observation green, Setup white, Tech Support lavender. */
 .vp-tk__row.tk-setup { background: #fff; color: #111; border-color: #B9B9B9; }
@@ -760,7 +765,7 @@ tr.is-setup > td:first-child { box-shadow: inset 4px 0 0 var(--au-orange), inset
 /* Available (a task, nobody in it): lit solid. */
 /* Occupied: a slow flash between the room's color and its strong color. Only occupied rooms flash.
    Not slowed for reduced motion: it is a signal. */
-.vp-room.is-occupied { animation: room-occ 2s steps(1, end) infinite; }
+.vp-room.is-occupied { animation: room-occ 4s steps(1, end) infinite; }
 @keyframes room-occ { 0% { background: var(--rm-bg); color: var(--rm-ink); } 50% { background: var(--rm-hi); color: #000; } }
 
 /* Task menu */
@@ -1105,9 +1110,228 @@ td[data-label="Applicant"] { text-align: left; }
 .vp-fxlayer { position: fixed; inset: 0; z-index: 200; pointer-events: none; display: grid; place-items: center; }
 .vp-fxlayer[hidden] { display: none; }
 .vp-fxlayer canvas { position: absolute; inset: 0; }
-.vp-fx-zip { width: min(80vw, 80vh); animation: vp-zip 2.6s ease-in forwards; }
+/* Grows for about 2 s, holds full size 2 s (owner, 2026-12-17), then fades: 4.6 s in all. */
+.vp-fx-zip { width: min(80vw, 80vh); animation: vp-zip 4.6s linear forwards; }
 .vp-fx-zip img, .vp-fx-zip svg { width: 100%; height: auto; display: block; filter: drop-shadow(0 10px 30px rgba(0,0,0,.5)); }
-@keyframes vp-zip { 0% { transform: scale(.02); opacity: 1; } 75% { transform: scale(1); opacity: 1; } 100% { transform: scale(1.15); opacity: 0; } }
-@media (prefers-reduced-motion: reduce) { .vp-fx-zip { animation-duration: 1.2s; } }
+@keyframes vp-zip { 0% { transform: scale(.02); opacity: 1; animation-timing-function: ease-in; } 42% { transform: scale(1); opacity: 1; } 86% { transform: scale(1); opacity: 1; } 100% { transform: scale(1.15); opacity: 0; } }
+
 .vp-site { display: inline-flex; align-items: center; gap: .35rem; }
 .vp-site__ic { font-size: 1.1rem; line-height: 1; }
+
+/* ---- Wider screens (owner, 2026-12-16): the portal uses the room it has. ----
+   The site's page frame stops at 100rem (1600 px); the portal now fills the window, and the panes
+   that had a fixed width grow with it on big, high-resolution screens. Small screens are unchanged. */
+main.dash { max-width: none; }
+@media (min-width: 110rem) {   /* 1760 px and wider */
+  .vp-work[data-layout="standard"], .vp-work[data-layout="main"] { grid-template-columns: minmax(22rem, 32rem) minmax(0, 1fr); }
+  .vp-work[data-layout="time"] { grid-template-columns: minmax(22rem, 30rem) minmax(0, 1fr) minmax(18rem, 26rem); }
+  .vp-work[data-layout="main"].has-setup { grid-template-columns: minmax(20rem, 1fr) minmax(0, 1.3fr) minmax(26rem, 36rem); }
+  .vp-room { max-width: 8rem; }
+}
+@media (min-width: 150rem) {   /* 2400 px and wider */
+  .vp-work[data-layout="standard"], .vp-work[data-layout="main"] { grid-template-columns: minmax(24rem, 38rem) minmax(0, 1fr); }
+  .vp-work[data-layout="main"].has-setup { grid-template-columns: minmax(22rem, 1fr) minmax(0, 1.4fr) minmax(28rem, 44rem); }
+  .vp-room { max-width: 10rem; }
+}
+
+/* ---- Session Applicants beside a pinned Tracker + Setup column (owner, 2026-12-16) ----
+   In the Main Room layout (and the Admin, Super Admin and Overlord screens) with room for two
+   columns, Session Applicants stays on the left and the Applicant Tracker and Setup column on the
+   right. Once the page scrolls up to that column it pins just under the Room Status Bar and its
+   banners, and scrolls on its own, so it stays beside Session Applicants however far you scroll. */
+@media (min-width: 64.01rem) {
+  .vp-work[data-layout="main"].has-setup > .vp-side {
+    position: sticky; top: calc(var(--vp-stick-h, 0px) + var(--vp-tl-sticky-h, 0px) + 8px); z-index: 5;
+    max-height: calc(100vh - var(--vp-stick-h, 0px) - var(--vp-tl-sticky-h, 0px) - 16px); overflow-y: auto; overscroll-behavior: contain;
+    scrollbar-gutter: stable; padding-right: 2px;
+  }
+}
+
+/* Two-step age delete (2026-12-17): for Super Admin and up the word "Age" is the delete control. */
+.dash-label.is-agedel { cursor: pointer; text-decoration: underline dotted rgba(239,68,68,.7); text-underline-offset: 3px; }
+.dash-label.is-agedel:hover { color: #fca5a5; }
+
+/* ======================= Pane labels (owner, 2026-12-17: label every pane) ======================= */
+.vp-panelabel { font-size: .68rem; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-2, #666); margin: 0 0 2px 2px; }
+.vp-alerts:has(> :not([hidden]))::before { content: 'Alerts'; display: block; font-size: .68rem; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-2, #666); margin: 0 0 2px 2px; }
+
+/* ======================= Setup layout (owner, 2026-12-17) =======================
+   Top: Reader Applicant over the Reader Script across 3/4 of the width, the ASET pane down the
+   right quarter; each scrolls on its own and they end level with each other. Below: Applicant,
+   Session Applicants, the Applicant Tracker (Team Lead and up) and ExamTools as small panes,
+   left to right. No timer pane. My Room is squeezed short and wide. */
+.vp-aset { display: none; }
+.vp-work[data-layout="setup"] > .vp-aset { display: flex; }
+.vp-work[data-layout="setup"] {
+  grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(22rem, 1fr);
+  grid-template-areas: "cur cur cur as" "s1 s1 s1 as" "s2 s3 su et";
+}
+.vp-work[data-layout="setup"] > .vp-cur { display: block; }
+.vp-work[data-layout="setup"] > [data-size="none"] { display: none !important; }
+.vp-work[data-layout="setup"] > .vp-side { grid-area: su; }
+.vp-work[data-layout="setup"] > .vp-et { grid-area: et; }
+.vp-work[data-layout="setup"] > .dash-reader {
+  display: flex; flex-direction: column; min-height: 0;
+  height: calc(100vh - var(--vp-stick-h, 0px) - var(--vp-cur-h, 0px) - 1.5rem - var(--sp-4, 1rem)); min-height: 24rem;
+}
+.vp-work[data-layout="setup"] > .dash-reader .dash-reader__frame { flex: 1 1 auto; height: auto; min-height: 0; }
+.vp-aset { grid-area: as; flex-direction: column; min-width: 0; align-self: start; overflow: hidden;
+  /* A fixed height (level with Reader Applicant + Reader Script) so its own content never stretches the rows. */
+  height: calc(100vh - var(--vp-stick-h, 0px) - 1.5rem); min-height: calc(24rem + var(--vp-cur-h, 0px) + var(--sp-4, 1rem));
+  border-top: 3px solid var(--au-orange, #E87722); padding-bottom: var(--sp-2, .5rem); }
+.vp-aset__head { display: flex; align-items: center; gap: .5rem; }
+.vp-aset__head h2 { margin: 0; }
+.vp-aset__btns { margin-left: auto; display: inline-flex; gap: 4px; }
+.dash .vp-aset__jump { min-height: 1.6rem; padding: 0 .45rem; font-size: .72rem; }
+.vp-aset__btns { flex-wrap: wrap; justify-content: flex-end; }
+.vp-aset__list { list-style: none; margin: .4rem 0 0; padding: 0 2px 0 0; flex: 1 1 0; min-height: 6rem; overflow-y: auto; overscroll-behavior: contain; }
+.vp-aset__su { flex: 0 0 auto; max-height: 60%; overflow-y: auto; overscroll-behavior: contain; margin-top: .5rem; border-top: 2px solid var(--line-2, #ccc); padding-top: .4rem; }
+.vp-aset__su[hidden] { display: none; }
+.vp-aset__su > .vp-su { border-top: 0; margin: 0; }
+.vp-aset__day { position: sticky; top: 0; z-index: 1; padding: .2rem .4rem; font-size: .72rem; font-weight: 800; text-transform: uppercase; letter-spacing: .05em;
+  background: var(--surface, #fff); color: var(--ink-2, #555); border-bottom: 1px solid var(--line-2, #ccc); }
+.vp-aset__it { --a-bg: transparent; --a-ink: inherit; margin: 2px 0; padding: 2px 5px; border: 1px solid var(--line-1, #e3e6ea); border-radius: 4px;
+  background: var(--a-bg); color: var(--a-ink); cursor: default; user-select: none; font-size: .78rem; line-height: 1.35; }
+.vp-aset__one { display: flex; gap: .45rem; white-space: nowrap; overflow: hidden; }
+.vp-aset__one > span { overflow: hidden; text-overflow: ellipsis; }
+.vp-aset__t { flex: none; font-weight: 700; }
+.vp-aset__n { flex: 1 1 7rem; min-width: 4rem; font-weight: 600; }
+.vp-aset__x, .vp-aset__q { flex: none; }
+.vp-aset__p { flex: none; font-weight: 700; }
+/* Paperwork needed (FRN, PIN, Phone or Address missing): the name in reverse, black in light mode,
+   white in dark mode (owner, 2026-12-17). */
+.vp-aset__n .is-pw, .vp-aset__bn b.is-pw { background: #000; color: #fff; padding: 0 .3em; border-radius: 3px; }
+[data-theme="dark"] .vp-aset__n .is-pw, [data-theme="dark"] .vp-aset__bn b.is-pw, .dash-dark .vp-aset__n .is-pw, .dash-dark .vp-aset__bn b.is-pw { background: #fff; color: #000; }
+.vp-aset__pw { font-size: .78rem; font-weight: 700; }
+.vp-aset__s { flex: none; font-weight: 700; }
+.vp-aset__big { display: none; }
+.vp-aset__it:hover, .vp-aset__it.is-open { padding: 6px 8px; border-width: 2px; }
+.vp-aset__it:hover .vp-aset__one, .vp-aset__it.is-open .vp-aset__one { display: none; }
+.vp-aset__it:hover .vp-aset__big, .vp-aset__it.is-open .vp-aset__big { display: grid; gap: 3px; }
+.vp-aset__big { font-size: .85rem; }
+.vp-aset__big b { font-weight: 800; }
+.vp-aset__bt b { font-size: 1.35rem; }
+.vp-aset__bn b { font-size: 1.2rem; }
+.vp-aset__bp, .vp-aset__bq { display: flex; flex-wrap: wrap; gap: .3rem 1rem; align-items: baseline; }
+.vp-aset__bp b, .vp-aset__bq b { font-size: 1.15rem; }
+.vp-aset__bp .vp-pin { font-size: 1.25rem; }
+.vp-aset__hint { font-size: .7rem; opacity: .75; }
+.vp-aset__it.is-open { outline: 3px solid var(--au-orange, #E87722); }
+/* The room light's color (same as the Room Status Bar). */
+.vp-aset__it.rm-on    { --a-bg: #CFD8DC; --a-ink: #102027; }
+.vp-aset__it.rm-wr    { --a-bg: #FFC9C9; --a-ink: #4A0010; }
+.vp-aset__it.rm-obs   { --a-bg: #C9F0CF; --a-ink: #0B3D14; }
+.vp-aset__it.rm-setup { --a-bg: #FFE58A; --a-ink: #3A2C00; }
+.vp-aset__it.rm-ts    { --a-bg: #E4D7F5; --a-ink: #2B0F4C; }
+.vp-aset__it.rm-test  { --a-bg: #C7DDFF; --a-ink: #06204A; }
+.vp-aset__it.rm-res   { --a-bg: #ECEFF1; --a-ink: #263238; }
+/* A Tracker alarm on this applicant: the line flashes too. */
+.vp-aset__it.is-alarm { animation: aset-alarm .6s steps(1, end) infinite; }
+.vp-aset__it.is-alarm-crit { animation: aset-crit .4s steps(1, end) infinite; }
+@keyframes aset-alarm { 50% { background: #FFF200; color: #000; border-color: #000; } }
+@keyframes aset-crit { 33% { background: #E00000; color: #fff; } 66% { background: #FFB300; color: #000; } }
+/* My Room, squeezed: short, wide, small type, little white space. */
+#panel-session[data-layout="setup"] .vp-myroom { padding: .25rem .5rem; margin: .25rem 0; font-size: .78rem; }
+#panel-session[data-layout="setup"] .vp-myroom__head h2 { font-size: .9rem; }
+#panel-session[data-layout="setup"] .vp-myroom__rm { font-size: .85rem; }
+#panel-session[data-layout="setup"] .vp-myroom__cols { display: flex; flex-wrap: wrap; gap: .25rem .75rem; margin-top: .2rem; align-items: flex-start; }
+#panel-session[data-layout="setup"] .vp-myroom__cols > * { flex: 1 1 18rem; min-width: 0; }
+#panel-session[data-layout="setup"] .vp-myroom h3 { font-size: .68rem; margin: 0 0 .1rem; }
+#panel-session[data-layout="setup"] .vp-myroom__app { padding: .15rem .35rem; margin-bottom: .15rem; display: inline-block; margin-right: .3rem; }
+#panel-session[data-layout="setup"] .vp-myroom__name { font-size: .85rem; }
+#panel-session[data-layout="setup"] .vp-myroom__notes { margin-top: .15rem; padding: .15rem .35rem; }
+#panel-session[data-layout="setup"] .vp-myroom__ves { font-size: .74rem; }
+#panel-session[data-layout="setup"] .vp-myroom__ves th, #panel-session[data-layout="setup"] .vp-myroom__ves td { padding: .05rem .25rem; }
+#panel-session[data-layout="setup"] .vp-myroom .vp-pin { font-size: .9rem !important; padding: 0 .25rem !important; }
+@media (max-width: 75rem) {
+  .vp-work[data-layout="setup"] { grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(20rem, 1fr); grid-template-areas: "cur cur as" "s1 s1 as" "s2 s3 su" "et et et"; }
+}
+@media (max-width: 64rem) {
+  .vp-work[data-layout="setup"] { grid-template-columns: minmax(0, 1fr); grid-template-areas: "cur" "as" "s1" "s2" "s3" "su" "et"; }
+  .vp-work[data-layout="setup"] > .vp-aset { height: 80vh; }
+}
+@media (prefers-reduced-motion: reduce) { .vp-aset__it.is-alarm, .vp-aset__it.is-alarm-crit { animation-duration: 1.2s; } }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .vp-aset__n .is-pw, :root:not([data-theme="light"]) .vp-aset__bn b.is-pw { background: #fff; color: #000; }
+}
+/* Alerts and Room Status Bar labels show only while the bar is hovered (owner, 2026-12-17). They float
+   over the bar's corner, so nothing moves when they appear. */
+.vp-panelabel--rooms { position: absolute; right: .3rem; bottom: -1.15rem; z-index: 6; margin: 0; padding: 0 .35rem; border-radius: 3px;
+  background: var(--ink, #222); color: var(--surface, #fff); display: none; pointer-events: none; }
+.vp-stick:has(.vp-rooms:hover) .vp-panelabel--rooms { display: block; }
+.vp-alerts { position: relative; }
+.vp-alerts:has(> :not([hidden]))::before { display: none; }
+.vp-alerts:has(> :not([hidden])):hover::before { display: block; position: absolute; right: .3rem; top: -.1rem; z-index: 6; margin: 0; padding: 0 .35rem;
+  border-radius: 3px; background: var(--ink, #222); color: var(--surface, #fff); pointer-events: none; }
+
+/* VE TASK flashes slowly while My session function does not fit My room's task (owner, 2026-12-17). */
+.vp-mysession.is-taskwrong { animation: task-wrong 2.4s steps(1, end) infinite; }
+@keyframes task-wrong { 50% { border-color: #FFB300; box-shadow: 0 0 0 3px #FFB300, 0 0 14px rgba(255,179,0,.7); background: rgba(255,179,0,.12); } }
+
+/* ASET: a very thin divider between applicants of different sessions (owner, 2026-12-17). */
+.vp-aset__it.is-newsess { position: relative; margin-top: 7px; }
+/* 2 px, bright orange: easy to see on every room color, light or dark mode (owner, 2026-12-17). */
+.vp-aset__it.is-newsess::before { content: ''; position: absolute; left: -2px; right: -2px; top: -5px; height: 2px; border-radius: 1px; background: #FF6D00; pointer-events: none; }
+
+/* ======================= Team Lead pane (owner, 2026-12-17) =======================
+   As small as it can be: a box per room in a tight grid, small type, little padding. */
+.vp-tl { padding: .35rem .5rem .45rem; margin: .35rem 0; }
+.vp-tl[hidden] { display: none; }
+.vp-tl__head { display: flex; align-items: center; gap: .6rem; margin-bottom: .3rem; }
+.vp-tl__head h2 { margin: 0; font-size: .95rem; }
+.vp-tl__key { font-size: .68rem; color: var(--ink-2, #666); display: inline-flex; align-items: center; gap: .3rem; }
+.dash .vp-tl__fold { margin-left: auto; min-height: 1.5rem; padding: 0 .5rem; font-size: .72rem; }
+.vp-tl__grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(10.5rem, 1fr)); gap: 4px; }
+.vp-tl__grid[hidden] { display: none; }
+.vp-tl__box { border: 1px solid var(--line-1, #d5dae0); border-top: 4px solid var(--tl-c, #90A4AE); border-radius: 4px; padding: 2px 5px 3px;
+  font-size: .72rem; line-height: 1.3; min-width: 0; background: var(--surface, #fff); }
+.vp-tl__box.is-closed { opacity: .6; }
+.vp-tl__bh { font-weight: 700; font-size: .78rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vp-tl__id { display: inline-block; padding: 0 .25em; border-radius: 3px; font-weight: 800; }
+.vp-tl__id.is-short3 { background: #D50000; color: #fff; }
+.vp-tl__id.is-short4 { background: #FF8F00; color: #000; }
+.vp-tl__apps, .vp-tl__ves { list-style: none; margin: 1px 0 0; padding: 0; }
+.vp-tl__apps li, .vp-tl__ves li { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vp-tl__an { font-weight: 600; }
+.vp-tl__ax { font-weight: 700; opacity: .8; }
+.vp-tl__vc { font-weight: 700; }
+.vp-tl__vt { opacity: .8; }
+.vp-tl__vf { font-weight: 600; }
+.vp-tl__hr { border: 0; border-top: 1px solid var(--line-2, #c3c9d0); margin: 2px 0; }
+.vp-tl__none { opacity: .55; font-style: italic; }
+/* Top edge in the room light's color. */
+.vp-tl--wr    { --tl-c: #E53935; }
+.vp-tl--obs   { --tl-c: #2E7D32; }
+.vp-tl--setup { --tl-c: #F9A825; }
+.vp-tl--ts    { --tl-c: #7E57C2; }
+.vp-tl--test  { --tl-c: #1565C0; }
+.vp-tl--res   { --tl-c: #8D6E63; }
+.vp-tl--avail { --tl-c: #00838F; }
+.vp-tl--on    { --tl-c: #607D8B; }
+.vp-tl--off   { --tl-c: #B0BEC5; }
+/* Available (Super Admin and up): teal on the Room Status Bar and in ASET. */
+.vp-room--avail.is-on { --rm-bg: #B2EBF2; --rm-hi: #4DD0E1; --rm-line: #00838F; --rm-ink: #002F33; }
+.vp-aset__it.rm-avail { --a-bg: #B2EBF2; --a-ink: #002F33; }
+#panel-session[data-layout="setup"] .vp-tl { margin: .2rem 0; }
+
+/* Team Lead pane: One row, and pinned in the Team Lead Layout (owner, 2026-12-17). */
+.vp-tl.is-row .vp-tl__grid { max-height: var(--tl-row-h, 6.5rem); overflow: hidden; }
+.vp-tl.is-sticky { position: sticky; top: var(--vp-stick-h, 0px); z-index: 45; overflow-anchor: none; }
+.vp-tl.is-stuck { box-shadow: 0 6px 12px -6px rgba(0,0,0,.35); margin-top: 0; }
+.dash .vp-tl__fold.is-on { background: var(--au-navy, #0C2340); color: #fff; }
+.vp-tl__fold--hide { margin-left: 0 !important; }
+.vp-tl-sentinel { height: 0; }
+
+/* Team Lead pane, One row (2026-12-17): open rooms first, so the rooms in use stay in view. */
+.vp-tl.is-row .vp-tl__box.is-closed { order: 1; }
+/* My Room, One line. */
+.vp-myroom.is-folded .vp-myroom__body { display: none; }
+.vp-myroom.is-folded { padding-top: .2rem; padding-bottom: .2rem; }
+.dash .vp-myroom__fold { margin-left: auto; min-height: 1.5rem; padding: 0 .5rem; font-size: .72rem; }
+
+/* Setup layout pause: for a moment the page does not scroll (the scroll bar keeps its place). */
+html { scrollbar-gutter: stable; }
+html.vp-scroll-hold { overflow: hidden; }
+/* Team Lead pane, One row: closed rooms are left out so the open ones fit; + Row brings them back. */
+.vp-tl.is-row1 .vp-tl__box.is-closed { display: none; }
+.dash .vp-tl__more { margin-left: 0 !important; }

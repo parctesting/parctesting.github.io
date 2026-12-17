@@ -51,7 +51,7 @@
     'lead': 'Team Lead', 'setup.set': 'Team Lead', 'setup.lock': 'Admin',
     'exam.complete': 'Team Lead', 'exam.forcestop': 'Team Lead', 'room.help': 'Team Lead',
     'exam.correct': 'Team Lead', 'disposition': 'Team Lead', 'move': 'Admin', 'evict': 'Admin',
-    'fx.zip': 'Admin', 'fx.popcorn': 'Admin', 'rooms.status': 'Admin',   // 2026-12-15
+    'fx.zip': 'Admin', 'fx.popcorn': 'Admin', 'rooms.status': 'Admin', 'age.delete': 'Super Admin',   // 2026-12-15
     'admin': 'Admin', 've.stop': 'Admin', 'exam.repeatKT': 'Admin', 'exam.override.admin': 'Admin',
     'superadmin': 'Super Admin', 'rooms.set': 'Super Admin', 'rooms.move': 'Super Admin', 'rooms.readyClear': 'Super Admin',
     'roles.manage': 'Super Admin', 've.password': 'Super Admin', 'history': 'Super Admin', 'exam.override.superadmin': 'Super Admin',
@@ -81,9 +81,11 @@
     else out.KT = { ok: true, need: null, why: hist.some(function (h) { return h.exam === 'KT'; }) ? 'Retake after a fail' : 'First KT', verbal: false };
     [['AG', 'KT'], ['AE', 'AG']].forEach(function (p) {
       var code = p[0], from = p[1];
-      if (booked.indexOf(code) >= 0) { out[code] = { ok: true, need: null, why: 'Booked for ' + code, verbal: true }; return; }
+      // The "studied and prepared" question is only for an applicant who has already taken an exam in
+      // this session and is asking to go on to the next one (owner, 2026-12-16).
       var prev = here(from);
-      if (!prev) { out[code] = { ok: false, need: 'Overlord', why: 'Not booked for ' + code + ', and no ' + from + ' in this session', verbal: true }; return; }
+      if (booked.indexOf(code) >= 0) { out[code] = { ok: true, need: null, why: 'Booked for ' + code, verbal: !!prev }; return; }
+      if (!prev) { out[code] = { ok: false, need: 'Overlord', why: 'Not booked for ' + code + ', and no ' + from + ' in this session', verbal: false }; return; }
       var res = from + ' ' + mm(prev.secs) + ', ' + prev.score + '/' + prev.out;
       if (prev.secs > 0 && prev.secs <= COURTESY_SECS && prev.score > COURTESY_SCORE) out[code] = { ok: true, need: null, courtesy: true, why: 'Courtesy proceed: ' + res, verbal: true, prev: prev };
       else if (prev.secs > 0 && prev.secs < 900 && prev.score > 28) out[code] = { ok: false, need: 'Admin', why: 'Courtesy not met (' + res + '); Admin may allow (under 15:00 and over 28)', verbal: true, prev: prev };
@@ -196,7 +198,7 @@
   var CODE_NAME = { XA: 'Calendar A', XB: 'Calendar B', XC: 'Calendar C (Midnight)', XD: 'Calendar D',
     XS: 'Short Notice (calendar E)', XF: 'Calendar F', XT: 'Calendar S', XX: 'An X calendar', XY: 'YOUTH ONLY',
     XZ: 'ZZ HamStudy', XH: 'YGM', XG: 'Good Morning Team', XM: 'Mid-Day Exams', XO: 'Mid-Day Group (Noon)',
-    XN: 'ANY-EXAM', XP: 'Special' };
+    XN: 'ANY-EXAM', XI: 'HandiHam (accessible testing)', XP: 'Special' };
   function bookingCode(b) { return b.code || b.session || ''; }
   function bookingTitle(b) {
     var code = bookingCode(b), name = SESSION_NAME[code] || CODE_NAME[code] || '';
@@ -224,10 +226,12 @@
   function resultCircle(slot) { return RESULT_CIRCLE[slot] || 'PARC EXAM Communications'; }
   var ROOM_OPTS = ROOMS.map(function (r, i) { return [r, i ? r + ' · Breakout ' + i : 'RM0 · Main']; });
   /* VE functions, for a session and for an individual exam. */
+  // In this order (owner, 2026-12-17): READ, RECD, AUTH, TIME, LINK, VELP, DRAW, ADMN, ASET, ZOOM.
   var FUNCS = [
-    ['RECD', 'Record'], ['READ', 'Guide / Reader'], ['TIME', 'Time keeper'], ['AUTH', 'Authorizer'],
-    ['VELP', 'VE Examiner, will sign if needed'], ['LINK', 'Posts post-exam info link'], ['DRAW', 'Draws boxes / pointer'],
-    ['ASET', 'Sets up applicant'], ['ZOOM', 'Zoom controller'], ['ADMN', 'Admin / support']
+    ['READ', 'Guide / Reader'], ['RECD', 'Record'], ['AUTH', 'Authorizer'], ['TIME', 'Time keeper'],
+    ['LINK', 'Posts post-exam info link'], ['VELP', 'VE Examiner, will sign if needed'],
+    ['DRAW', 'Draws boxes / pointer (Must be Approved by READ)'],
+    ['ADMN', 'Admin / support'], ['ASET', 'Sets up applicant'], ['ZOOM', 'Zoom controller']
   ];
   // MULTI is not a function itself: it opens tick boxes, and the ticked ones are kept joined, e.g. "READ+VELP".
   var FUNC_OPTS = FUNCS.map(function (f) { return [f[0], f[0] + ' · ' + f[1]]; }).concat([['MULTI', 'MULTI · More than one']]);
@@ -423,6 +427,7 @@
       case 'setup.set':       return ['Applicant setup (SET)', (r.applicant || '') + (r._changed ? ' · ' + r._changed : '')];
       case 'applicant.evict': return ['EVICTED applicant', (r.applicant || '') + (r._stopped ? ' · stopped ' + r._stopped + ' unfinished exam(s)' : '')];
       case 'applicant.age':   return ['Applicant age', (r.applicant || '') + ' · ' + r.age];
+      case 'applicant.ageclear': return ['Applicant age deleted', (r.applicant || '') + ' · was ' + (r.was || '?')];
       case 'exam.start':      return [r._action === 'override' ? 'Exam OVERRIDE' : r.mode === 'review' ? 'Loaded for review' : 'Started exam',
         [r.applicant, r.exam, r._why, r.explain ? 'reason: ' + r.explain : ''].filter(Boolean).join(' · ')];
       case 'exam.complete':   return ['Marked exam ' + (r.as || 'Done'), r.applicant || ''];
@@ -442,6 +447,7 @@
       case 'calendar.resume': return ['Cleared next available push', ''];
       case 'manifest.save':   return [r.originalCall ? 'Edited VE' : 'Added VE to manifest', [v.call, v.name, v.role, v.status, v.exception ? 'Exception' : '', r.pin ? 'PIN changed' : ''].filter(Boolean).join(' · ')];
       case 'manifest.sendpin': return ['Emailed new PIN', String(r.call || '').toUpperCase()];
+      case 'profile.pin':     return ['Changed own PIN', ''];   // never the PINs
       case 'profile.save':    return ['Edited own profile', ['tz', 'tzLocal', 'telegram'].filter(function (k) { return r[k] != null; }).concat(r.notify ? ['notifications'] : []).join(', ')];
       case 'exam.ids':        return ['Opened FRN and PIN', (r.applicant || '') + ' · booking ' + r.bookingId];
       case 'pageout.send':    return ['Sent page-out', [p.date, p.time, 'need ' + p.need, (p.recipients || []).length + ' VEs', (p.channels || []).join('/')].join(' · ')];
@@ -468,7 +474,35 @@
   var viewAs = store.get(SS, 'vp-viewas', '') || '';
   var me = null;
 
+  /*
+   * Every action a VE takes adds an hour to their session clock (owner, 2026-12-16): MOVE, READY,
+   * NOT READY, HELP, SET, EVICT, SEND, Authorize, Start Stopwatch, Zip It!… Any change the portal
+   * sends to the server counts, once it succeeds, when it comes from a click or a key press (not
+   * from a background refresh). Check In still starts 2 hours, and Update and Load still add 2
+   * (not an extra hour on top). The clock never runs more than 6 hours ahead, the most a sign-in
+   * lasts on the server.
+   */
+  var lastGesture = 0;
+  document.addEventListener('pointerdown', function () { lastGesture = Date.now(); }, true);
+  document.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') lastGesture = Date.now(); }, true);
+  var ACT_ADD = 3600000, NO_ACT_ADD = { 'log': 1, 'pulse': 1, 'me': 1, 'signin': 1, 'signout': 1, 'session.checkin': 1 };
+  function actAdd(action) {
+    if (!me || !checkedIn() || veStopped || sessLocked || !ws.lockAt) return;
+    var now = Date.now();
+    if (now - (ws.lastSessAdd || 0) < 3000) return;   // Update or Load just added its 2 hours
+    var was = ws.lockAt;
+    ws.lockAt = Math.min(Math.max(ws.lockAt, now) + ACT_ADD, now + sessCap());
+    saveWs(); sessRender();
+    if (ws.lockAt > was) logEvent('session-extend', 'Action (' + action + ') added up to 1 hour', 'Locks at ' + new Date(ws.lockAt).toISOString());
+  }
   function call(action, data) {
+    var byUser = me && Date.now() - lastGesture < 2500 && !NO_ACT_ADD[action] && (!READ_ONLY[action] || action === 'exam.timer');
+    return call0(action, data).then(function (res) {
+      if (byUser) { try { actAdd(action); } catch (e) {} }
+      return res;
+    });
+  }
+  function call0(action, data) {
     if (DEMO) return Promise.resolve().then(function () {
       var out = demo(action, data || {});
       if (me && (!READ_ONLY[action] || action === 'exam.timer') && action !== 'me' && action !== 'signin') store.set(LS, 'vp-demo-pulse', Date.now() + '.' + Math.random());
@@ -552,7 +586,8 @@
       bookings.push({ id: bid, date: today, start: at.toISOString(), name: b[2], exams: b[3], session: sessionFor(at),
         callsign: b[3][0] !== 'KT' ? 'KQ4' + String.fromCharCode(65 + i) + 'S' + String.fromCharCode(65 + (i * 3) % 26) : '',
         frn: '00' + String(31000000 + i * 104729).slice(0, 8), pin: String(1000 + (i * 7919) % 9000),   // a PIN is 4 digits
-        city: pl[0], state: pl[1], zip: pl[2], street: (100 + i * 7) + ' Sample St', phone: '(334) 555-02' + String(i).padStart(2, '0'), email: b[2].split(' ')[0].toLowerCase() + '.applicant@example.org',
+        // A few are missing paperwork (no phone, no street address) so the ASET pane shows it (2026-12-17).
+        city: pl[0], state: pl[1], zip: pl[2], street: i % 7 === 6 ? '' : (100 + i * 7) + ' Sample St', phone: i % 5 === 2 ? '' : '(334) 555-02' + String(i).padStart(2, '0'), email: b[2].split(' ')[0].toLowerCase() + '.applicant@example.org',
         sq: preset, sqBy: preset ? (i % 2 ? 'KD0XAB (Team Lead)' : 'KD0XAA (Admin)') : '',
         age: { 10: 14, 13: 17 }[i] || null, resched: i === 4 || undefined });
       // The Calendly calendar each was booked on (owner, 2026-12-15); a Special's code follows it.
@@ -631,11 +666,11 @@
     if (results[1]) obs.push({ key: results[1].bookingId, call: results[1].ve, name: 'Sample VE', at: results[1].started,
       text: 'Applicant asked to adjust the camera; resolved before question 1.' });
     return { manifest: manifest, results: results, pageouts: pageouts, bookings: bookings, sessionVes: sessionVes, crew: crew, obs: obs,
-      seededFor: today, v: 13 };
+      seededFor: today, v: 14 };
   }
   function demoDb() {
     var db = store.get(LS, 'vp-demo-db', null);
-    if (!db || db.seededFor !== centralDate() || db.v !== 13) { db = demoSeed(); store.set(LS, 'vp-demo-db', db); }
+    if (!db || db.seededFor !== centralDate() || db.v !== 14) { db = demoSeed(); store.set(LS, 'vp-demo-db', db); }
     return db;
   }
   function demoSave(db) { store.set(LS, 'vp-demo-db', db); }
@@ -683,6 +718,16 @@
       if (!o.sq && r && r.sq) { o.sq = r.sq; o.sqBy = r.ve; }
       o.jobs = jobs[b.id] || null;
       o.notes = (obs || []).filter(function (x) { return x.key === b.id; }).length;
+      // Demo realism (owner, 2026-12-17): an applicant whose time passed 20+ minutes ago and who never
+      // started cannot still be Waiting. They show as No Show, Rescheduled, Cancelled or Equipment.
+      var gone = !r && o.status === 'Waiting' && new Date(b.start).getTime() < Date.now() - 20 * 60000;
+      var la = o.setup && o.setup.length ? o.setup[o.setup.length - 1].data || {} : {};
+      if (gone && (!la.astatus || la.astatus === 'Scheduled')) {
+        var n = 0; String(b.id).split('').forEach(function (ch) { n += ch.charCodeAt(0); });
+        var why = ['No Show', 'Rescheduled', 'Cancelled', 'Equipment'][n % 4];
+        o.setup = (o.setup || []).concat([{ at: new Date(new Date(b.start).getTime() + 20 * 60000).toISOString(), by: 'KD0XAB', byName: 'Sample Lead One',
+          data: Object.assign({}, la, { astatus: why, aroom: '', aphase: why === 'No Show' ? 'Departed' : '' }) }]);
+      }
       return o;
     }).sort(function (a, c) { return a.start < c.start ? -1 : 1; });
   }
@@ -869,6 +914,7 @@
       var rlist = demoRooms(db, d.date, d.slot), rr = rlist.filter(function (x) { return x.room === d.room; })[0];
       if (!rr) throw new Error('Unknown room.');
       var task = d.task === undefined ? rr.task : (d.task || '');
+      if (task === 'Available' && task !== rr.task && !can('rooms.set')) throw new Error('Only a Super Admin or Overlord marks a room Available.');
       if (!can('rooms.set') && d.room !== 'R0') {   // Admin: status of an open room only (2026-12-15)
         if (!rr.on) throw new Error('Only a Super Admin or Overlord opens ' + d.room + '.');
         if (d.on === false || (d.room !== 'WR' && !task)) throw new Error('Only a Super Admin or Overlord closes ' + d.room + '.');
@@ -912,10 +958,12 @@
       var sv7 = db.sessionVes.filter(function (x) { return x.call === me.call && x.date === d.date && vSlot(x.slot) === vSlot(d.slot) && !x.absent; }).pop();
       var rm7 = sv7 && /^RM\d{1,2}$/.test(sv7.room || '') ? 'R' + sv7.room.slice(2) : '';
       demoNeed('Admin');
+      var kind7 = d.kind === 'popcorn' ? 'popcorn' : d.kind === 'zip' ? 'zip' : '';
+      if (!kind7) throw new Error('Unknown effect.');
       if (!rm7) throw new Error('Check in to your room first.');
       db.rooms = db.rooms || {};
       var k7 = d.date + '|' + vSlot(d.slot) + '|' + rm7, x7 = db.rooms[k7] || { on: false, task: '' }, id7 = uid();
-      x7.fxId = id7; x7.fxKind = 'zip'; x7.fxBy = me.call; x7.fxAt = new Date().toISOString();
+      x7.fxId = id7; x7.fxKind = kind7; x7.fxBy = me.call; x7.fxAt = new Date().toISOString();
       db.rooms[k7] = x7; demoSave(db); return { ok: true, id: id7, room: rm7 };
     }
     if (action === 'rooms.help') {
@@ -1121,7 +1169,7 @@
         (Object.keys(Object.assign({}, before, sdata)).filter(function (k) { return String(before[k] || '') !== String(sdata[k] || ''); }).join(', ') || 'no changes');
       sb.setup = (sb.setup || []).concat([{ data: sdata, by: me.call, byName: me.name, at: new Date().toISOString(), lock: held9, how: mode9 }]);
       if (sdata.sq) { sb.sq = sdata.sq; sb.sqBy = me.call + ' (' + me.role + ')'; }
-      if (sdata.age) sb.age = +sdata.age;   // the age set here is the age everywhere
+      if (sdata.age) { sb.age = +sdata.age; delete sb.ageCleared; }   // the age set here is the age everywhere
       demoSave(db); return { ok: true };
     }
     if (action === 'exam.elig') {
@@ -1261,9 +1309,15 @@
     if (action === 'applicant.age') {
       var a9 = parseInt(d.age, 10);
       if (!(a9 >= 1 && a9 <= 120)) throw new Error('Enter the age in years.');
-      db.bookings.forEach(function (b) { if (b.id === d.bookingId) b.age = a9; });
+      db.bookings.forEach(function (b) { if (b.id === d.bookingId) { b.age = a9; delete b.ageCleared; } });
       db.results.forEach(function (r) { if (r.bookingId === d.bookingId) r.age = a9; });
       demoSave(db); return { ok: true, age: a9 };
+    }
+    if (action === 'applicant.ageclear') {
+      demoNeed('Super Admin');
+      db.bookings.forEach(function (b) { if (b.id === d.bookingId) { b.age = null; b.ageCleared = true; } });
+      db.results.forEach(function (r) { if (r.bookingId === d.bookingId) r.age = ''; });
+      demoSave(db); return { ok: true, age: null };
     }
     if (action === 've.stop') {
       demoNeed('Admin');
@@ -1327,6 +1381,13 @@
       if (!eb) throw new Error('That booking was not found.');
       if (rank(me.role) < 1 && eb.date !== centralDate()) throw new Error('FRN and PIN open only for an applicant booked today.');
       return { ok: true, frn: eb.frn, pin: eb.pin };
+    }
+    if (action === 'profile.pin') {   // the demo keeps no PINs: it checks the rules and changes nothing
+      var pbad = pinProblem(d.pin);
+      if (!d.current) throw new Error('Enter your current PIN.');
+      if (pbad) throw new Error(pbad);
+      if (d.confirm != null && d.confirm !== d.pin) throw new Error('The new PIN and its confirmation do not match.');
+      return { ok: true, token: 'demo', notified: ['email to a***@e***.com', 'Telegram'] };
     }
     if (action === 'profile.get' || action === 'profile.save') {
       var mine = db.manifest.filter(function (x) { return x.call === me.call; })[0];
@@ -1407,13 +1468,71 @@
         demoSave(db2);
         if (!$('panel-pageout').hidden) loadPageouts();
       }, 5000);
-      return { ok: true, id: po.id, delivered: d.pageout.recipients.length, skipped: [] };
+      var tier = PO_TIERS[d.pageout.urgency] || PO_TIERS.Routine;
+      return { ok: true, id: po.id, teamPage: tier.indexOf('hoip') >= 0,
+        delivered: tier.indexOf('email') >= 0 ? d.pageout.recipients.length : 0, skipped: [] };
     }
     throw new Error('Unknown action: ' + action);
   }
 
   /* --------------------------------------------------------- sign in / out */
+  /*
+   * The top role's name (owner, 2026-12-16): only Super Admins and Overlords see the word "Overlord".
+   * Everyone below Super Admin sees TOP_ROLE_NAME instead, everywhere on the page: labels, menus,
+   * hints, tooltips and the server's messages. The stored role value is still "Overlord".
+   */
+  var TOP_ROLE_NAME = 'Chief Admin';
+  var roleMaskOrig = new Map(), roleMaskOn = false, roleMaskObs = null;
+  function roleMaskText(t) { return t.replace(/Overlord/g, TOP_ROLE_NAME); }
+  function roleMaskNode(n) {
+    if (n.nodeType === 3) {
+      if (n.nodeValue.indexOf('Overlord') < 0) return;
+      if (n.parentNode && n.parentNode.closest && n.parentNode.closest('[data-demo-role], script, style')) return;
+      if (!roleMaskOrig.has(n)) roleMaskOrig.set(n, n.nodeValue);
+      n.nodeValue = roleMaskText(n.nodeValue);
+      return;
+    }
+    if (n.nodeType !== 1 || n.matches('script, style, [data-demo-role]')) return;
+    ['title', 'placeholder', 'aria-label'].forEach(function (a) {
+      var v = n.getAttribute(a);
+      if (v && v.indexOf('Overlord') >= 0) { if (!roleMaskOrig.has(n)) roleMaskOrig.set(n, { attr: {} }); var o = roleMaskOrig.get(n); if (o.attr && !(a in o.attr)) o.attr[a] = v; n.setAttribute(a, roleMaskText(v)); }
+    });
+    var w = document.createTreeWalker(n, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT), x;
+    while ((x = w.nextNode())) { if (x.nodeType === 3) roleMaskNode(x); else if (x.hasAttribute('title') || x.hasAttribute('placeholder') || x.hasAttribute('aria-label')) roleMaskAttrs(x); }
+  }
+  function roleMaskAttrs(n) {
+    if (n.closest('[data-demo-role]')) return;
+    ['title', 'placeholder', 'aria-label'].forEach(function (a) {
+      var v = n.getAttribute(a);
+      if (v && v.indexOf('Overlord') >= 0) { if (!roleMaskOrig.has(n)) roleMaskOrig.set(n, { attr: {} }); var o = roleMaskOrig.get(n); if (o.attr && !(a in o.attr)) o.attr[a] = v; n.setAttribute(a, roleMaskText(v)); }
+    });
+  }
+  function roleMask() {
+    var want = !!me && rank(ROLE_ALIAS[me.role] || me.role) < rank('Super Admin');
+    if (want === roleMaskOn) return;
+    roleMaskOn = want;
+    if (want) {
+      roleMaskNode(document.body);
+      roleMaskObs = new MutationObserver(function (list) {
+        list.forEach(function (m) {
+          if (m.type === 'characterData') roleMaskNode(m.target);
+          else if (m.type === 'attributes') roleMaskAttrs(m.target);
+          else m.addedNodes.forEach(roleMaskNode);
+        });
+      });
+      roleMaskObs.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['title', 'placeholder', 'aria-label'] });
+    } else {
+      if (roleMaskObs) roleMaskObs.disconnect(); roleMaskObs = null;
+      roleMaskOrig.forEach(function (o, n) {   // put the real word back where the page has not redrawn it
+        if (!n.isConnected) return;
+        if (n.nodeType === 3) { if (n.nodeValue === roleMaskText(o)) n.nodeValue = o; }
+        else Object.keys(o.attr || {}).forEach(function (a) { n.setAttribute(a, o.attr[a]); });
+      });
+      roleMaskOrig = new Map();
+    }
+  }
   function showSignedIn() {
+    try { roleMask(); } catch (e) {}
     $('vp-signin').hidden = true;
     $('vp-app').hidden = false;
     $('vp-signout').hidden = DEMO;
@@ -1455,6 +1574,7 @@
   }
   function signOut(msg) {
     token = null; me = null; viewAs = ''; store.del(SS, 'vp-viewas');
+    try { roleMask(); } catch (e) {}
     store.del(SS, 'vp-token'); store.del(LS, 'vp-token');
     showSignIn(msg);
   }
@@ -1656,6 +1776,13 @@
     var bar = $('vp-rooms'), root = document.documentElement.style;
     root.setProperty('--vp-stick-top', top + 'px');
     root.setProperty('--vp-stick-under', (bar && !bar.hidden && bar.offsetHeight ? top + bar.offsetHeight : 0) + 'px');
+    // The whole pinned block (alarm banners + Room Status Bar): the Tracker/Setup column pins below it.
+    var stk = $('vp-stick');
+    root.setProperty('--vp-stick-h', (stk && stk.offsetHeight ? stk.offsetHeight : 0) + 'px');
+    var tlp = $('vp-tl');
+    root.setProperty('--vp-tl-sticky-h', (tlp && !tlp.hidden && tlp.classList.contains('is-sticky') ? tlp.offsetHeight + 4 : 0) + 'px');
+    var cur = $('vp-cur');
+    root.setProperty('--vp-cur-h', (cur && cur.offsetHeight ? cur.offsetHeight : 0) + 'px');
   }
   window.addEventListener('resize', stickRooms);
   function tick() {
@@ -1663,6 +1790,7 @@
       sessRender(); stickRooms();
       if (me && vetaskDay && centralDate(new Date(nowMs())) !== vetaskDay) vetaskToday('day');   // the calendar day turned
       if (me && !(d0tick++ % 15)) slotCheck();
+      if (me && !(d0tick % 2)) taskCheck();
     } catch (e) {}
     var d = new Date(nowMs());
     var hms = function (tz) { return fmt(tz, { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).format(d); };
@@ -1803,6 +1931,46 @@
   examPick.set(funcWithSign(ws.examFunc, ws.examFunc && ws.examSign));
   el.applicant.value = ws.applicant || '';
   el.age.value = ws.age == null ? '' : ws.age;
+  /*
+   * Deleting a misentered age takes two steps (owner, 2026-12-17), Super Admin and up only: click the
+   * word "Age" above the Age box (Setup or Exam Details), then "Delete age" in the box that asks. The age is taken off the applicant
+   * everywhere (and off their results) until someone enters a new one. A blank Age box alone never
+   * deletes a saved age.
+   */
+  function ageBooking(where) { return where === 'su' ? (suOpen ? bookings.filter(function (b) { return b.id === suOpen.id; })[0] || suOpen : null) : bookings.filter(function (b) { return b.id === ws.bookingId; })[0]; }
+  function ageDelRender() {
+    var sa = can('age.delete'), sb = ageBooking('su'), eb = ageBooking('ex');
+    [['vp-su-agelbl', sb], ['vp-agelbl', eb]].forEach(function (x) {
+      var l = $(x[0]); if (!l) return;
+      var on = sa && x[1] && x[1].age != null;
+      l.classList.toggle('is-agedel', !!on);
+      l.title = on ? 'Click to delete this age (asks first)' : '';
+    });
+  }
+  function ageDelete(where) {
+    var b = ageBooking(where); if (!b || b.age == null) return;
+    var was = b.age, nm = b.name || 'this applicant';
+    ask('Delete age?', '<p>Delete the age <b>' + esc(String(was)) + '</b> for <b>' + esc(nm) + '</b>?</p>' +
+      '<p>It is taken off this applicant everywhere (Session Applicants, Tracker, Setup, Exam Details and their results) until someone enters a new age.</p>', 'Delete age')
+      .then(function (yes) {
+        if (!yes) return;
+        return call('applicant.ageclear', { bookingId: b.id, applicant: nm, was: was }).then(function () {
+          bookings.forEach(function (x) { if (x.id === b.id) { x.age = null; x.ageCleared = true; } });
+          if (suOpen && b.id === suOpen.id) { suOpen.age = null; suOpen.ageCleared = true; $('vp-su-age').value = ''; }
+          if (b.id === ws.bookingId) { el.age.value = ''; ws.age = null; if (ws.meta) ws.meta.age = null; saveWs(); if (ws.recId) reportProgress(); }
+          renderSchedule(); renderMyRoom(); ageDelRender();
+          say(where === 'su' ? $('vp-su-status') : el.status, 'Age ' + was + ' deleted for ' + nm + '.', 'ok');
+        });
+      })
+      .catch(function (err) { say(where === 'su' ? $('vp-su-status') : el.status, err.message, 'error'); });
+  }
+  [['vp-su-agelbl', 'su'], ['vp-agelbl', 'ex']].forEach(function (x) {
+    if (!$(x[0])) return;   // the page before 2026-12-17 has no Age labels to click
+    $(x[0]).addEventListener('click', function (e) {
+      if (!$(x[0]).classList.contains('is-agedel')) return;   // others: the label just focuses the box
+      e.preventDefault(); ageDelete(x[1]);
+    });
+  });
   el.age.addEventListener('input', function () {
     ws.age = el.age.value === '' ? null : +el.age.value; el.age.removeAttribute('aria-invalid'); saveWs();
   });
@@ -1812,8 +1980,8 @@
     var a = parseInt(el.age.value, 10);
     if (ws.bookingId && a >= 1 && a <= 120) {
       if (ws.meta) ws.meta.age = a;
-      bookings.forEach(function (b) { if (b.id === ws.bookingId) b.age = a; });
-      renderSchedule(); renderMyRoom();
+      bookings.forEach(function (b) { if (b.id === ws.bookingId) { b.age = a; delete b.ageCleared; } });
+      renderSchedule(); renderMyRoom(); ageDelRender();
       call('applicant.age', { bookingId: ws.bookingId, applicant: el.applicant.value.trim(), age: a }).catch(function (err) { say(el.status, err.message, 'error'); });
     }
   });
@@ -2220,7 +2388,7 @@
     say(st, 'Checking in…');
     return call('session.checkin', { date: el.date.value, slot: el.slot.value, room: el.myRoom.value, func: f }).then(function () {
       ws.checkedIn = el.date.value + '|' + el.slot.value; ws.inRoom = el.myRoom.value; ws.checkedInAs = me ? me.call : '';
-      if (!wasIn || !ws.checkinAt) { ws.checkinAt = new Date().toISOString(); ws.lockAt = Date.now() + SESS_ADD; }
+      if (!wasIn || !ws.checkinAt) { ws.checkinAt = new Date().toISOString(); ws.lockAt = Date.now() + sessStart(); }
       else if (clicked) sessAdd('Update');
       saveWs(); renderReady(); sessRender();
       if (!wasIn) loadSchedule();   // the room's PINs and VEs come with the next list
@@ -2252,11 +2420,18 @@
    * locks; the stopwatch and alarms keep going underneath.
    * ------------------------------------------------------------------ */
   var SESS_ADD = 2 * 3600000, SESS_CAP = 6 * 3600000, sessLocked = false;
+  /* Never time out sooner than this after Check In (owner, 2026-12-16): Overlord 48 h, Super Admin
+     36 h, Admin 24 h, Team Lead 12 h. A VE keeps the 2-hour start and 6-hour ceiling. Goes by the
+     real role, not a role being viewed as. The server keeps their sign-in just as long. */
+  var ROLE_LOCK_H = { 'Overlord': 48, 'Super Admin': 36, 'Admin': 24, 'Team Lead': 12 };
+  function roleLockMs() { var r = me && (me.realRole || me.role); var h = me ? ROLE_LOCK_H[ROLE_ALIAS[r] || r] : 0; return h ? h * 3600000 : 0; }
+  function sessStart() { return roleLockMs() || SESS_ADD; }
+  function sessCap() { return roleLockMs() || SESS_CAP; }
   function sessAdd(why) {
     if (!checkedIn() || veStopped) return;
     var now = Date.now();
-    ws.lockAt = Math.min(Math.max(ws.lockAt || now, now) + SESS_ADD, now + SESS_CAP);
-    saveWs(); sessRender();
+    ws.lockAt = Math.min(Math.max(ws.lockAt || now, now) + SESS_ADD, now + sessCap());
+    ws.lastSessAdd = now; saveWs(); sessRender();
     logEvent('session-extend', why + ' added 2 hours', 'Locks at ' + new Date(ws.lockAt).toISOString());
   }
   function hms(ms) {
@@ -2270,11 +2445,14 @@
     // Before Check In: say how it starts, so the clock is always there to see.
     if (!(checkedIn() && ws.lockAt)) {
       $('vp-sess-in').textContent = 'Not checked in';
-      $('vp-sess-left').textContent = 'Check In starts 2:00:00';
+      $('vp-sess-left').textContent = 'Check In starts ' + hms(sessStart());
       box.classList.remove('is-low'); box.classList.add('is-idle');
       return;
     }
     box.classList.remove('is-idle');
+    // The role's minimum counts from Check In, also for a check-in made before this rule.
+    var rmin = roleLockMs();
+    if (rmin && !veStopped && ws.checkinAt && ws.lockAt < new Date(ws.checkinAt).getTime() + rmin) { ws.lockAt = new Date(ws.checkinAt).getTime() + rmin; saveWs(); }
     $('vp-sess-in').textContent = 'Checked in ' + centralClock(ws.checkinAt) + ' CT';
     var left = veStopped ? 0 : ws.lockAt - Date.now();
     $('vp-sess-left').textContent = veStopped ? 'Stopped by Admin' : 'Locks in ' + hms(left);
@@ -2293,7 +2471,7 @@
     logEvent(why === 'stop' ? 'portal-stopped' : 'portal-locked', why === 'stop' ? 'Portal stopped by Admin' : 'Portal locked (time ran out)', '');
   }
   if ($('vp-lock-go')) $('vp-lock-go').addEventListener('click', function () {
-    ws.lockAt = Date.now() + SESS_ADD; saveWs();
+    ws.lockAt = Date.now() + sessStart(); saveWs();
     sessLocked = false; $('vp-lock').hidden = true; sessRender();
     logEvent('session-extend', 'Still here: added 2 hours', '');
   });
@@ -2308,7 +2486,7 @@
       showLock('stop');
     } else if (!stop && was) {
       sessLocked = false; if ($('vp-lock')) $('vp-lock').hidden = true;
-      if (checkedIn()) { ws.lockAt = Date.now() + SESS_ADD; saveWs(); }
+      if (checkedIn()) { ws.lockAt = Date.now() + sessStart(); saveWs(); }
       say($('vp-checkin-status'), 'An Admin restarted your portal.', 'ok');
     }
     sessRender();
@@ -2350,6 +2528,7 @@
    * PIN and the notes for VEs in a box under them. It follows every refresh.
    * ------------------------------------------------------------------ */
   function renderMyRoom() {
+    try { myRoomFold(); } catch (e) {}
     var box = $('vp-myroom'); if (!box || !me) return;
     var rm = /^RM\d{1,2}$/.test(el.myRoom.value) ? el.myRoom.value : '', rid = rm ? 'R' + rm.slice(2) : '';
     $('vp-myroom-code').textContent = el.slot.value || '';
@@ -2359,7 +2538,7 @@
     if (!rooms || !bookings) return;   // start-up: the lists come with the first refresh
     var r = rooms.filter(function (x) { return x.room === rid; })[0];
     var occ = roomOccupants(), people = occ[rid] || [];
-    var stTxt = !r ? '' : r.notReady ? 'NOT READY: ' + (r.notReadyWhy || '') : roomReady(r, people) ? 'READY' : r.task || (r.on || people.length ? '' : 'Off');
+    var stTxt = !r ? '' : r.notReady ? 'NOT READY: ' + (r.notReadyWhy || '') : roomReady(r, people) ? 'READY' : r.task || (r.on || people.length ? '' : 'Closed');   // "Off" read as unclear: a room with no task is closed (2026-12-17)
     var stEl = $('vp-myroom-state');
     stEl.textContent = stTxt; stEl.className = 'vp-myroom__state' + (r && r.notReady ? ' is-notready' : r && roomReady(r, people) ? ' is-ready' : '');
     if (!rm || !checkedIn()) {
@@ -2388,6 +2567,7 @@
     $('vp-myroom-body').innerHTML = '<div class="vp-myroom__cols"><div><h3>Applicants in ' + esc(rm) + '</h3>' + appHtml + '</div><div><h3>VEs in ' + esc(rm) + '</h3>' + vesHtml + '</div></div>';
   }
   function onMyFunc() {
+    try { taskCheck(); } catch (e) {}
     ws.myRoom = el.myRoom.value; ws.myFunc = myPick.multi() ? (myPick.get() || 'MULTI') : myPick.get(); ws.mySign = false;
     if (!ws.recId && !ws.bookingId) { el.examRoom.value = el.myRoom.value; ws.examRoom = el.myRoom.value; }
     saveWs(); applyLayout(); renderInfo(); renderReady();
@@ -2413,7 +2593,12 @@
   /* The screen follows the VE's function: TIME, READ, or everyone else. */
   /** Only the role screens a user's role reaches are offered; one they cannot use falls back to automatic. */
   function screenOptions() {
-    qsa('#vp-layout option[data-min]').forEach(function (o) { var ok = !!me && rank(me.role) >= rank(o.getAttribute('data-min')); o.hidden = !ok; o.disabled = !ok; });
+    // Role layouts show to everyone but are greyed out and can't be chosen below their role (owner, 2026-12-17).
+    qsa('#vp-layout option[data-min]').forEach(function (o) {
+      var ok = !!me && rank(me.role) >= rank(o.getAttribute('data-min'));
+      o.hidden = false; o.disabled = !ok;
+      o.title = ok ? '' : o.getAttribute('data-min') + ' and up';
+    });
     var cur = $('vp-layout').value;
     if (ROLE_SCREENS[cur] && !(me && rank(me.role) >= rank(ROLE_SCREENS[cur]))) { $('vp-layout').value = ''; ws.layout = ''; saveWs(); }
   }
@@ -2430,8 +2615,12 @@
   }
   function applyLayout() {
     var l = layoutFor();
+    $('panel-session').setAttribute('data-layout', l);   // My Room is outside the workspace; the Setup layout shrinks it
     if (work.getAttribute('data-layout') === l) return;
+    var wasSetup = work.getAttribute('data-layout') === 'setup';
     work.setAttribute('data-layout', l);
+    asetPlaceSetup();
+    if ((l === 'setup') !== wasSetup && me) { try { loadSchedule(); } catch (e) {} }   // ASET reaches into tomorrow
     arrange(); jumpPending = true; renderSchedule(); renderInfo(); suShow();
   }
   $('vp-layout').addEventListener('change', function () { ws.layout = $('vp-layout').value; saveWs(); applyLayout(); });
@@ -2687,6 +2876,8 @@
   function loadSchedule() {
     var sync = $('vp-sched-sync');
     var range = weekOpen ? weekOf(el.date.value) : [el.date.value, el.date.value];
+    // The Setup layout's ASET list runs one day into the future (owner, 2026-12-17).
+    if (!weekOpen && work && work.getAttribute('data-layout') === 'setup') range = [el.date.value, addDays(el.date.value, 1)];
     $('vp-sched-range').textContent = weekOpen
       ? 'Week of ' + dayLabel(range[0]) + ' – ' + dayLabel(range[1]) + '. Scroll through every session.'
       : dayLabel(el.date.value, true) + '. Scroll through every session today.';
@@ -2742,6 +2933,8 @@
     return diff <= 0 ? 'due' : diff <= 45 * 60000 ? 'soon' : '';
   }
   function renderSchedule() {
+    try { ageDelRender(); } catch (e) {}
+    try { asetRender(); } catch (e) { if (window.console) console.error('asetRender', e); }
     var hide = $('vp-sched-hide').checked, body = $('vp-sched-list');
     var cur = el.date.value + '|' + el.slot.value;
     var rows = bookings.filter(function (b) { return !(hide && finished(b)); })
@@ -2784,7 +2977,7 @@
       }
       var mine = ws.bookingId === b.id, ts = timeState(b);
       var su = suLatest(b), suNm = su ? suName(su.data) : '';
-      var shownName = suNm || b.name, suAge = b.age != null ? b.age : su && su.data.age ? +su.data.age : null;
+      var shownName = suNm || b.name, suAge = b.age != null ? b.age : !b.ageCleared && su && su.data.age ? +su.data.age : null;
       var canSetup = setupOn(), inSetup = canSetup && suOpen && suOpen.id === b.id;
       var isMine = b.status === 'In progress' && mine && ws.recId && b.ve === (me && me.call);
       var live = b.status === 'In progress' && (b.run || isMine)
@@ -2804,7 +2997,10 @@
         : '<span class="dash-tag">' + (b.date < centralDate() ? 'No result' : 'Waiting') + '</span>');
       // A Setup status that says more than the pill (e.g. Done, but SET as No Show) shows under it.
       var asx = astatusOf(b), stLabelHas = b.status === 'Done' ? (b.doneLabel || 'Done') : b.status === 'Closed' ? 'Finished' : asx;
-      var stUnder = asx && asx !== stLabelHas && !(b.status === 'Closed' && asx === 'Finished') ? astatusTag(asx) : '';
+      // TESTING is where they were, not a status, once the exam is over (Done, Closed, force-stopped)
+      // (owner, 2026-12-16): it no longer shows under the pill.
+      var overNow = b.status === 'Done' || b.status === 'Closed' || finished(b) || !!b.forced;
+      var stUnder = asx && asx !== stLabelHas && !(b.status === 'Closed' && asx === 'Finished') && !(overNow && asx === 'Testing') ? astatusTag(asx) : '';
       // Load stays on every booked row, finished or not (owner, 2026-12-09); only a REPLACEMENT placeholder has nothing to load.
       // One Load button, even with several exams (owner, 2026-12-13): the Exam column already lists them.
       // It loads the first booked exam without a time yet; Exam Details can switch the element.
@@ -3032,12 +3228,12 @@
   // VE_Scripts, so for a while this script runs on the older page: without the pane,
   // Setup stays off and nothing below touches it.
   var HAS_SETUP = !!$('vp-setup');
-  function setupOn() { return !!(HAS_SETUP && me && rank(me.role) >= 1 && work && work.getAttribute('data-layout') === 'main'); }
+  function setupOn() { var l = work && work.getAttribute('data-layout'); return !!(HAS_SETUP && me && rank(me.role) >= 1 && (l === 'main' || l === 'setup')); }
   function suShow() {
     if (!HAS_SETUP) return;
     var on = setupOn();
     ($('vp-side') || $('vp-setup')).hidden = !on;   // vp-side holds the Tracker and Setup on the newer page
-    work.classList.toggle('has-setup', on);
+    work.classList.toggle('has-setup', on && work.getAttribute('data-layout') === 'main');
     if (on) tkRender();
     if (on && !suOpen && ws.suId) {
       var b = bookings.filter(function (x) { return x.id === ws.suId; })[0];
@@ -3149,6 +3345,9 @@
     if ($('vp-su-trouble')) { $('vp-su-trouble').value = d.trouble || ''; $('vp-su-troublenote').value = d.troubleNote || ''; $('vp-su-troublenote').disabled = !d.trouble; }
     $('vp-su-aroom').value = d.aroom || ''; $('vp-su-aphase').value = d.aphase || '';
     $('vp-su-notes').value = d.notes || '';
+    // A deleted age stays blank, even if an older SET carried one (2026-12-17).
+    $('vp-su-age').value = b.age != null ? String(b.age) : b.ageCleared ? '' : (d.age || '');
+    ageDelRender();
     suDirty = false;
     suHistory(b);
   }
@@ -3173,6 +3372,7 @@
   }
   function suClose() {
     suOpen = null; ws.suId = null; saveWs();
+    if (asetSu) { asetSu = null; $('vp-aset-su').hidden = true; try { asetRender(); } catch (e) {} }   // Setup layout: Close also folds it away
     $('vp-su-empty').hidden = false; $('vp-su-form').hidden = true; renderSchedule();
   }
 
@@ -3202,7 +3402,7 @@
   // All of it only in the Main Room layout (owner, 2026-12-10).
   // The Tracker exists only on the page from 2026-12-10 on (VE_Scripts is deployed after the site).
   var HAS_TRACK = !!$('vp-track');
-  function tkMain() { return !!(HAS_TRACK && work && work.getAttribute('data-layout') === 'main'); }
+  function tkMain() { var l = work && work.getAttribute('data-layout'); return !!(HAS_TRACK && (l === 'main' || l === 'setup')); }   // the Setup layout has the Tracker too (2026-12-17)
   function tkLead() { return !!(me && rank(me.role) >= 1 && tkMain()); }
   function tkOn() { return !!(me && tkMain()); }
   function tkOverlord() { return can('alarm.brief'); }
@@ -3214,8 +3414,20 @@
     }
     return new Date(at).getTime();
   }
+  /*
+   * Total time present (owner, 2026-12-16): from the first time the applicant was placed in any room
+   * until they leave. Moving between rooms does not reset it; only the main timer (this room and mode)
+   * starts over on a move. Leaving (Departed, or no room) ends the stretch; a later return starts a new one.
+   */
+  function tkTotalSince(b) {
+    var l = b.setup || [], at = null;
+    var present = function (dd) { return !!dd.aroom && dd.aphase !== 'Departed' && TK_CLOSED.indexOf(dd.astatus) < 0; };
+    for (var i = l.length - 1; i >= 0; i--) { if (present(l[i].data)) at = l[i].at; else break; }
+    return at ? new Date(at).getTime() : tkSince(b);
+  }
   function tkGroup(d) {
-    return d.aphase === 'Testing' ? 'test' : d.aphase === 'Observation' ? 'obs' : d.aroom === 'WR' ? 'wr' : d.aphase === 'Tech Support' ? 'ts' : d.aphase === 'Setup' ? 'setup' : 'other';
+    // In the Waiting Room the waiting-room rules apply, whatever Mode is set (owner, 2026-12-16).
+    return d.aphase === 'Testing' ? 'test' : d.aroom === 'WR' ? 'wr' : d.aphase === 'Observation' ? 'obs' : d.aphase === 'Tech Support' ? 'ts' : d.aphase === 'Setup' ? 'setup' : 'other';
   }
   /*
    * One state per applicant in the tracker (owner, 2026-12-15): while their exam is running they are
@@ -3238,7 +3450,7 @@
       return (su.data.aroom || su.data.aphase) && su.data.aphase !== 'Departed' && TK_CLOSED.indexOf(su.data.astatus) < 0;
     }).map(function (b) {
       var su = suLatest(b), d = tkData(b, su);
-      return { b: b, d: d, g: tkGroup(d), since: tkSince(b), key: b.id + '|' + su.at };
+      return { b: b, d: d, g: tkGroup(d), since: tkSince(b), total: tkTotalSince(b), key: b.id + '|' + su.at };
     }).sort(function (x, y) {
       if (x.g !== y.g) return TK_GROUP[x.g] - TK_GROUP[y.g];
       if (x.g === 'wr') return x.b.start < y.b.start ? -1 : x.b.start > y.b.start ? 1 : 0;
@@ -3261,7 +3473,8 @@
           '<span class="vp-tk__time mono">' + esc(centralClock(b.start)) + '</span>' +
           '<span class="vp-tk__room">' + esc((b.where && b.where.room) || d.aroom || '—') + '</span>' +
           '<span class="vp-tk__name">' + esc(suName(d) || b.name) + '</span>' +
-          '<span class="vp-tk__timer mono" data-tk-timer>00:00</span>' +
+          '<span class="vp-tk__timer mono"><span data-tk-timer title="Time in this room and mode; starts over on a move">00:00</span>' +
+          '<small class="vp-tk__total" data-tk-total title="Total time present since first placed in a room">Σ 00:00</small></span>' +
           '<span class="vp-tk__facts">' + bookingChip(b) + (b.exams.length ? examBadges(b.exams) : '') +
             '<span class="vp-tk__mode">' + esc((d.aphase || '—').toUpperCase()) + '</span>' +
             '<span>SQ ' + (sq ? esc(sqText(sq)) : '<span class="vp-sqtag is-needed">Needed</span>') + '</span>' +
@@ -3296,12 +3509,15 @@
   function tkState(r, now) {
     var t = (now - r.since) / 1000, g = 'vp-tk__row tk-' + r.g;
     if (r.g === 'obs') {
-      // The siren: at 15 min for the Zoom operator (function ZOOM), at 20 min for everyone else.
-      if (t >= tkSirenAt()) return { cls: g + ' tk-obs-crit', crit: true };
-      if (t >= 600) return { cls: g + ' tk-obs-rapid', fire: 'obs10', sound: 'buzz', secs: 1, level: 0.25, due: r.since + 600000, label: 'Observation 10 min' };
-      if (t >= 300) return { cls: g + ' tk-obs-rapid' };   // rapid flashing, no sound
-      if (t >= 180) return { cls: g + ' tk-obs-flash' };
-      if ((t >= 60 && t < 64) || (t >= 120 && t < 125)) return { cls: g + ' tk-obs-flash' };
+      /* Observation steps (owner, 2026-12-17), every one 5 minutes later for Super Admin and up:
+         room tag flashes from the start; brief whole-line flash 3:00-3:04 and 4:00-4:05; green flash
+         (0.5 s) from 5 min; rapid green (0.25 s) plus a 1 s low buzz at 10 min; the siren at 15 min
+         for the Zoom operator (function ZOOM), 20 min for everyone else. */
+      var D = tkObsDelay(), u = t - D;
+      if (u >= tkSirenAt()) return { cls: g + ' tk-obs-crit', crit: true };
+      if (u >= 600) return { cls: g + ' tk-obs-rapid', fire: 'obs10', sound: 'buzz', secs: 1, level: 0.25, due: r.since + (600 + D) * 1000, label: 'Observation ' + (10 + D / 60) + ' min' };
+      if (u >= 300) return { cls: g + ' tk-obs-flash' };
+      if ((u >= 180 && u < 184) || (u >= 240 && u < 245)) return { cls: g + ' tk-obs-flash' };
       return { cls: g };
     }
     if (r.g === 'wr') {
@@ -3312,25 +3528,31 @@
       }
       if (late >= 15) return { cls: g + ' tk-wr-late', fire: 'wr15', sound: 'alarm', secs: 1, level: 0.25, due: start + 900000, label: 'Waiting room 15 min late' };
       if (late >= 10) return { cls: g + ' tk-wr-late', fire: 'wr10', sound: 'alarm', secs: 1, level: 0.25, due: start + 600000, label: 'Waiting room 10 min late' };
-      if (late >= 0) return { cls: g + ' tk-wr-due', fire: 'wr0', sound: 'buzz', secs: 1, level: 0.25, due: start, label: 'Waiting room exam time' };
-      if (late >= -5) return { cls: g + ' tk-wr-soon' };
+      // Nothing at all (no flash, no sound) until the scheduled exam time has passed (owner, 2026-12-16).
+      if (late > 0) return { cls: g + ' tk-wr-due', fire: 'wr0', sound: 'buzz', secs: 1, level: 0.25, due: start, label: 'Waiting room exam time passed' };
     }
     return { cls: g };
   }
   function tkSirenAt() { return saZoom() ? 900 : 1200; }
+  function tkObsDelay() { return me && rank(ROLE_ALIAS[me.role] || me.role) >= rank('Super Admin') ? 300 : 0; }   // seconds
   var TK_PAUSE = 300000;   // Acknowledge pauses the siren 5 minutes
   function tkAcked(r, now) { return ws.tkAck[r.key] && now - ws.tkAck[r.key] < TK_PAUSE; }
   var tkNextLoud = 0;
   function tkTick() {
+    try { asetAlarmPaint(); } catch (e) {}
+    asetAlarm = {};
     if (!tkOn() || !tkRows || !tkRows.length) { tkBanner([]); tkHush(); if (HAS_TRACK) $('vp-track').classList.remove('tk-pane-flash'); return; }
     var now = nowMs(), shown = !$('vp-side').hidden, crits = [], paneFlash = false;
     tkRows.forEach(function (r) {
       var st = tkState(r, now);
       if (st.crit && !tkAcked(r, now)) crits.push(r);
+      asetAlarm[r.b.id] = st.crit ? 'crit' : / tk-(obs-flash|obs-rapid|wr-due|wr-late)/.test(st.cls) ? 'on' : '';
       if (shown) {
         var row = $('vp-tk-list').querySelector('[data-tk="' + CSS.escape(r.b.id) + '"]');
         if (row) {
           row.querySelector('[data-tk-timer]').textContent = fmtDur(Math.max(0, (now - r.since) / 1000));
+          var tot = row.querySelector('[data-tk-total]');
+          if (tot) tot.textContent = 'Σ ' + fmtDur(Math.max(0, (now - Math.min(r.total, r.since)) / 1000));
           if (row.className !== st.cls) row.className = st.cls;
           // Acknowledge shows on a line from its alarm until someone at this computer acknowledges it.
           var ack = row.querySelector('[data-tk-ack]'), paused = st.crit && tkAcked(r, now);
@@ -3341,7 +3563,7 @@
         }
       }
       // Every 5 minutes held in Observation, the whole tracker flashes yellow for 2 seconds.
-      if (r.g === 'obs') { var held = (now - r.since) / 1000; if (held >= 300 && held % 300 < 2) paneFlash = true; }
+      if (r.g === 'obs') { var held = (now - r.since) / 1000 - tkObsDelay(); if (held >= 300 && held % 300 < 2) paneFlash = true; }
       if (st.fire && !st.crit && tkLead()) {
         var k = r.key + '|' + st.fire;
         if (!ws.tkFired[k]) {
@@ -3353,7 +3575,7 @@
       }
       if (st.crit && !ws.tkFired[r.key + '|obs15']) {
         ws.tkFired[r.key + '|obs15'] = Date.now(); saveWs();
-        logEvent('tracker', 'Observation ' + tkSirenAt() / 60 + ' min siren', tkWho(r));
+        logEvent('tracker', 'Observation ' + (tkSirenAt() + tkObsDelay()) / 60 + ' min siren', tkWho(r));
       }
     });
     $('vp-track').classList.toggle('tk-pane-flash', paneFlash && shown);
@@ -3383,7 +3605,7 @@
   }
   function tkAck(key) {
     var r = tkRows.filter(function (x) { return x.key === key; })[0]; if (!r) return;
-    var crit = tkState(r, nowMs()).crit, what = crit ? 'Observation ' + tkSirenAt() / 60 + ' min' : (ws.tkPend[r.b.id] || '');
+    var crit = tkState(r, nowMs()).crit, what = crit ? 'Observation ' + (tkSirenAt() + tkObsDelay()) / 60 + ' min' : (ws.tkPend[r.b.id] || '');
     if (crit) { ws.tkAck[key] = nowMs(); tkNextLoud = 0; }
     delete ws.tkPend[r.b.id]; saveWs();
     // Stop the sound now instead of letting it run out.
@@ -3476,7 +3698,7 @@
   // sets its task from ▾ (Overlord only, owner 2026-12-11). Where applicants are
   // comes from Setup's Room and from VEs loading or timing them in their room (RM2 = R2).
   var ROOM_IDS = ['WR', 'R0', 'R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R8', 'R9', 'R10'];
-  var ROOM_TASK_CLASS = { 'Observation': 'obs', 'Setup': 'setup', 'Tech Support': 'ts', 'Testing': 'test', 'Reserved': 'res' };
+  var ROOM_TASK_CLASS = { 'Observation': 'obs', 'Setup': 'setup', 'Tech Support': 'ts', 'Testing': 'test', 'Reserved': 'res', 'Available': 'avail' };
   var sessionVes = {};   // date|slot -> VEs checked in, with room and function
   var rooms = ROOM_IDS.map(function (id) { return { room: id, on: id === 'WR', task: '' }; }), roomsFor = '';
   var roomsDirtyAt = 0;   // when this computer last changed a room; older refreshes do not undo it
@@ -3497,10 +3719,152 @@
     });
     return occ;
   }
+  /*
+   * Team Lead pane (owner, 2026-12-17), Team Lead and up, right under the Room Status Bar. A small box
+   * per room: "R3 - Testing" (WR - Waiting, R0 - Setup, R2 - Closed, R4 - Available…), the applicants in
+   * it with their exam codes, a line, then every VE checked in to it: callsign, first name, check-in
+   * time, function. A Testing room's number turns red with fewer than 3 VEs and orange with 3.
+   */
+  function renderTL(occ) {
+    var pane = $('vp-tl'), grid = $('vp-tl-grid'); if (!pane || !grid) return;
+    // Not in the Timer or Reader layouts; hidden (folded) by default in the Setup layout (owner, 2026-12-17).
+    var lay = work ? work.getAttribute('data-layout') : '';
+    var on = !!me && rank(me.role) >= 1 && lay !== 'time' && lay !== 'read';
+    pane.hidden = !on; if (!on) { tlApply(); return; }
+    var folded = lay === 'setup' ? ws.tlFoldSetup !== false : !!ws.tlFold;
+    grid.hidden = folded; $('vp-tl-fold').textContent = folded ? 'Show' : 'Hide'; $('vp-tl-fold').setAttribute('aria-expanded', String(!folded));
+    tlApply();
+    if (folded) return;
+    var ves = sessionVes[el.date.value + '|' + el.slot.value] || sessionVes[vKey(el.date.value + '|' + el.slot.value)] || [];
+    grid.innerHTML = rooms.map(function (r) {
+      var people = occ[r.room] || [];
+      var open = r.room === 'WR' ? r.on : r.on && !!r.task;
+      var mode = r.room === 'WR' ? (open || people.length ? 'Waiting' : 'Closed') : (open ? r.task : people.length ? 'Occupied' : 'Closed');
+      var rm = r.room === 'WR' ? 'WR' : 'RM' + r.room.slice(1);
+      var here = ves.filter(function (v) { return v.room === rm; }).sort(function (a, b) { return (a.checkin || '').localeCompare(b.checkin || ''); });
+      var warn = mode === 'Testing' ? (here.length < 3 ? ' is-short3' : here.length < 4 ? ' is-short4' : '') : '';
+      var kind = r.room === 'WR' ? 'wr' : open ? (ROOM_TASK_CLASS[r.task] || 'on') : 'off';
+      var apps = people.map(function (b) {
+        var s = suLatest(b), nm = (s && suName(s.data)) || b.name;
+        var ex = (b.exams && b.exams.length ? b.exams : [b.exam || '']).join(' ');
+        return '<li><span class="vp-tl__an">' + esc(nm) + '</span> <span class="vp-tl__ax">' + esc(ex) + '</span></li>';
+      }).join('');
+      var vl = here.map(function (v) {
+        var first = String(v.name || '').trim().split(/\s+/)[0] || '';
+        if (/^sample$/i.test(first)) first = String(v.name || '').trim().split(/\s+/).pop();   // demo names start "Sample"
+        return '<li><span class="vp-tl__vc mono">' + esc(v.call) + '</span> <span class="vp-tl__vn">' + esc(first) + '</span>' +
+          ' <span class="vp-tl__vt mono">' + (v.checkin ? esc(clock24(v.checkin)) : '—') + '</span> <span class="vp-tl__vf">' + esc(v.func || '—') + '</span></li>';
+      }).join('');
+      return '<div class="vp-tl__box vp-tl--' + kind + (open ? '' : ' is-closed') + '">' +
+        '<div class="vp-tl__bh"><span class="vp-tl__id' + warn + '"' + (warn ? ' title="' + here.length + ' VE' + (here.length === 1 ? '' : 's') + ' checked in"' : '') + '>' + esc(r.room) + '</span> - ' + esc(mode) + '</div>' +
+        (apps ? '<ul class="vp-tl__apps">' + apps + '</ul>' : '<div class="vp-tl__none">No applicants</div>') +
+        '<hr class="vp-tl__hr">' +
+        (vl ? '<ul class="vp-tl__ves">' + vl + '</ul>' : '<div class="vp-tl__none">No VEs</div>') +
+      '</div>';
+    }).join('');
+  }
+  if ($('vp-tl-fold')) $('vp-tl-fold').addEventListener('click', function () {
+    if (work && work.getAttribute('data-layout') === 'setup') ws.tlFoldSetup = ws.tlFoldSetup === false; else ws.tlFold = !ws.tlFold;
+    saveWs(); renderRooms();
+  });
+  /*
+   * One row (owner, 2026-12-17): the pane can be cut down to its first row of room boxes (button,
+   * remembered on this computer). In the Team Lead Layout the pane also pins under the Room Status Bar:
+   * scrolled down, it cuts itself to one row and stays at the top; scrolled back up, it opens to full
+   * size again (unless One row is on).
+   */
+  var tlStuck = false, tlFullH = 0;
+  function tlSticky() { return ws.layout === 'tl'; }
+  function tlRowsFit(pane, grid) {
+    // One row: open rooms only; + Row adds rows, closed rooms after the open ones (owner, 2026-12-17).
+    var rowOn = pane.classList.contains('is-row'), want = Math.max(1, ws.tlRows || 1);
+    pane.classList.toggle('is-row1', rowOn && want === 1);
+    if (rowOn) {
+      var tops = [], gTop = grid.getBoundingClientRect().top;
+      [].forEach.call(grid.children, function (c) { if (!c.offsetHeight) return; var t = Math.round(c.getBoundingClientRect().top - gTop); if (tops.indexOf(t) < 0) tops.push(t); });
+      tops.sort(function (a, b) { return a - b; });
+      var h = tops.length > want ? tops[want] - 4 : grid.scrollHeight;
+      grid.style.setProperty('--tl-row-h', Math.max(20, h) + 'px');
+      if ($('vp-tl-more')) $('vp-tl-more').hidden = tops.length <= want && !(want === 1 && grid.querySelector('.vp-tl__box.is-closed'));
+    } else if ($('vp-tl-more')) $('vp-tl-more').hidden = true;
+  }
+  function tlApply() {
+    var pane = $('vp-tl'), grid = $('vp-tl-grid'); if (!pane || !grid) return;
+    var sticky = tlSticky() && !pane.hidden;
+    if (!sticky) tlStuck = false;
+    // Smooth pinning (2026-12-17): the space the pane takes on the page never changes. When it cuts
+    // itself to one row, a bottom margin makes up the difference, so nothing below it moves and the
+    // browser never shifts the scroll position (which made it jerk up and down).
+    pane.style.marginBottom = '';
+    pane.classList.remove('is-stuck');
+    pane.classList.toggle('is-row', !!ws.tlRow);
+    tlRowsFit(pane, grid);
+    if (!(sticky && tlStuck)) tlFullH = pane.offsetHeight;   // its size in place, before any pinning
+    pane.classList.toggle('is-sticky', sticky);
+    if (sticky && tlStuck) {
+      pane.classList.add('is-stuck', 'is-row');
+      tlRowsFit(pane, grid);
+      var mb = parseFloat(getComputedStyle(pane).marginBottom) || 0;
+      pane.style.marginBottom = (mb + Math.max(0, tlFullH - pane.offsetHeight)) + 'px';
+    }
+    var rb = $('vp-tl-row'); if (!rb) return;   // a page from before 2026-12-17 (2:20 PM) has no One row button
+    rb.setAttribute('aria-pressed', String(!!ws.tlRow)); rb.classList.toggle('is-on', !!ws.tlRow);
+    rb.textContent = ws.tlRow ? 'All rows' : 'One row';
+  }
+  /* My Room shrinks to one line (owner, 2026-12-17): only its heading row (room, session, state). */
+  function myRoomFold() {
+    var f = !!ws.myRoomFold, box = $('vp-myroom'), b = $('vp-myroom-fold');
+    if (!box || !b) return;   // a page from before 2026-12-17 (2:45 PM) has no One line button
+    box.classList.toggle('is-folded', f);
+    b.textContent = f ? 'Open' : 'One line'; b.setAttribute('aria-expanded', String(!f));
+  }
+  // Guarded: the new script must also run on the page before 2026-12-17 (2:20 PM), which has none of these.
+  if ($('vp-myroom-fold')) $('vp-myroom-fold').addEventListener('click', function () { ws.myRoomFold = !ws.myRoomFold; saveWs(); myRoomFold(); try { stickRooms(); } catch (e) {} });
+  if ($('vp-tl-row')) $('vp-tl-row').addEventListener('click', function () { ws.tlRow = !ws.tlRow; ws.tlRows = 1; saveWs(); tlApply(); });
+  if ($('vp-tl-more')) $('vp-tl-more').addEventListener('click', function () { ws.tlRows = (ws.tlRows || 1) + 1; saveWs(); tlApply(); });
+  if ($('vp-layout')) $('vp-layout').addEventListener('change', function () { setTimeout(function () { try { renderRooms(); } catch (e) {} tlApply(); tlScroll(); try { stickRooms(); } catch (e) {} }, 0); });
+  /*
+   * Setup layout, a short pause (owner, 2026-12-17): scrolling the page with the mouse wheel or trackpad,
+   * when the top of Reader Applicant reaches the Room Status Bar the page stops there for about 1.2
+   * seconds, holding Reader Applicant beside ASET (and everything under them) still, then scrolls on.
+   * Going back up it pauses at the same place. Scrolling inside the ASET list, Setup or the Reader Script
+   * is not affected.
+   */
+  // Watches the page's own scrolling (wheel, trackpad, keys, the scroll bar, and a wheel over the
+  // Reader Script, which the page never sees as a wheel), so the pause works wherever the pointer is.
+  var setupHold = 0, setupLastY = window.scrollY, setupHoldTimer = 0;
+  function setupPausePoint() {
+    var c = $('vp-cur'), stk = $('vp-stick'); if (!c || !c.offsetHeight) return 0;
+    return Math.round(c.getBoundingClientRect().top + window.scrollY - (stk ? stk.offsetHeight : 0) - 6);
+  }
+  function setupRelease() { setupHold = 0; document.documentElement.classList.remove('vp-scroll-hold'); setupLastY = window.scrollY; }
+  window.addEventListener('scroll', function () {
+    var y = window.scrollY;
+    if (!work || work.getAttribute('data-layout') !== 'setup') { setupLastY = y; return; }
+    if (setupHold) return;
+    var t = setupPausePoint();
+    if (t > 0 && ((setupLastY < t - 1 && y >= t - 1) || (setupLastY > t + 1 && y <= t + 1))) {
+      setupHold = Date.now() + 1200;
+      document.documentElement.classList.add('vp-scroll-hold');   // the page cannot scroll for the moment
+      window.scrollTo(0, t);
+      clearTimeout(setupHoldTimer); setupHoldTimer = setTimeout(setupRelease, 1200);
+      setupLastY = t; return;
+    }
+    setupLastY = y;
+  }, { passive: true });
+  function tlScroll() {
+    if (!tlSticky()) return;
+    var s = $('vp-tl-sentinel'), stk = $('vp-stick'); if (!s) return;
+    var stuck = s.getBoundingClientRect().top < (stk ? stk.offsetHeight : 0) - 1;
+    if (stuck !== tlStuck) { tlStuck = stuck; tlApply(); try { stickRooms(); } catch (e) {} }
+  }
+  var tlRaf = 0;
+  window.addEventListener('scroll', function () { if (!tlRaf) tlRaf = requestAnimationFrame(function () { tlRaf = 0; tlScroll(); }); }, { passive: true });
   function renderRooms() {
     var bar = $('vp-rooms'); if (!bar || !me) return;
     // Only an Overlord sets the indicators (owner, 2026-12-11); everyone else just sees them.
     var occ = roomOccupants(), lead = roomBoss();
+    try { renderTL(occ); } catch (e) { if (window.console) console.error('renderTL', e); }
     bar.classList.toggle('is-lead', lead);
     bar.innerHTML = rooms.map(function (r) {
       // A room with no task is always off (WR excepted: it follows the Zoom). An applicant in it lights it.
@@ -3724,7 +4088,7 @@
       (r.help ? 'Clear HELP NEEDED (' + esc(r.helpBy || '') + ')' : '🚨 HELP NEEDED in ' + room) + '</button>' : '';
     m.innerHTML = '<p class="vp-rooms-menu__h">' + room + '</p>' + help +
       (admin ? opt('', 'No task', boss || room === 'R0') + opt('Observation', 'Observation', admin) + opt('Setup', 'Setup', true) +
-        opt('Tech Support', 'Tech Support', true) + opt('Testing', 'Testing', true) + opt('Reserved', 'Reserved', true) : '') +
+        opt('Tech Support', 'Tech Support', true) + opt('Testing', 'Testing', true) + opt('Reserved', 'Reserved', true) + (boss ? opt('Available', 'Available', true) : '') : '') +
       (r.ready && boss ? '<button type="button" role="menuitem" data-room-menu-unready>Turn off READY</button>' : '') +
       (r.notReady && boss ? '<button type="button" role="menuitem" data-room-menu-nrclear>Clear NOT READY (' + esc(r.notReadyWhy || '') + ')</button>' : '') +
       people.map(function (b) {
@@ -3939,10 +4303,15 @@
     $('vp-su-troublenote').disabled = !on;
     if (on) $('vp-su-troublenote').focus(); else $('vp-su-troublenote').value = '';
   });
-  // WR means Waiting: choosing WR sets Mode to Waiting; leaving WR clears it.
+  // Choosing a Room sets Mode to that room's task on the Room Status Bar (owner, 2026-12-17):
+  // R0 set to "R0 - Setup" gives Setup, R3 set to "R3 - Testing" gives Testing, WR gives Waiting.
+  // Mode can still be changed by hand afterwards. A room with no task clears Mode to Select.
   $('vp-su-aroom').addEventListener('change', function () {
-    if ($('vp-su-aroom').value === 'WR') $('vp-su-aphase').value = 'Waiting';
-    else if ($('vp-su-aphase').value === 'Waiting') $('vp-su-aphase').value = '';
+    var room = $('vp-su-aroom').value, ph = $('vp-su-aphase');
+    if (room === 'WR') { ph.value = 'Waiting'; return; }
+    var r = (rooms || []).filter(function (x) { return x.room === room; })[0];
+    var task = r && r.task ? r.task : '';
+    ph.value = task && [].some.call(ph.options, function (o) { return o.value === task; }) ? task : '';
   });
   $('vp-su-handiham').addEventListener('change', function () {
     $('vp-su-handi').disabled = !$('vp-su-handiham').checked;
@@ -4160,9 +4529,9 @@
     box.className = 'vp-fx-zip';
     box.innerHTML = ZIP_IMG ? '<img src="' + esc(ZIP_IMG) + '" alt="Zip it">' : ZIP_SVG;
     l.appendChild(box);
-    // From very small to large, then gone: once (CSS animation vp-zip, 2.6 s).
+    // From very small to full size, held there 2 seconds, then gone: once (CSS animation vp-zip, 4.6 s).
     box.addEventListener('animationend', function () { fxDone(l); });
-    setTimeout(function () { if (!l.hidden) fxDone(l); }, 3500);
+    setTimeout(function () { if (!l.hidden) fxDone(l); }, 5600);
   }
   /* Popcorn: kernels pop and fly up on a canvas over the screen for a few seconds. */
   function popcorn() {
@@ -4202,17 +4571,16 @@
   document.addEventListener('click', function (e) {
     var f = e.target.closest('[data-fx]'); if (!f) return;
     if (!can(f.getAttribute('data-fx') === 'zip' ? 'fx.zip' : 'fx.popcorn')) return;
-    if (f.getAttribute('data-fx') === 'zip') {
-      zipIt();
-      // Everyone checked in to your room sees it too, on their next refresh (owner, 2026-12-15).
-      var go = function () {
-        return call('fx.send', { date: el.date.value, slot: el.slot.value, kind: 'zip' }).then(function (res) {
-          ws.fxSeen = ws.fxSeen || {}; ws.fxSeen[res.id] = Date.now(); saveWs();
-          say($('vp-checkin-status'), 'Zip It! sent to everyone in ' + res.room.replace('R', 'RM') + '.', 'ok');
-        });
-      };
-      (checkedIn() ? go() : ensureIn().then(go)).catch(function (err) { say($('vp-checkin-status'), err.message, 'error'); });
-    } else popcorn();
+    // Zip It! and Popcorn both play for everyone checked in to your room (owner, 2026-12-15 and 2026-12-16).
+    var fk = f.getAttribute('data-fx') === 'zip' ? 'zip' : 'popcorn', fname = fk === 'zip' ? 'Zip It!' : 'Popcorn';
+    if (fk === 'zip') zipIt(); else popcorn();
+    var go = function () {
+      return call('fx.send', { date: el.date.value, slot: el.slot.value, kind: fk }).then(function (res) {
+        ws.fxSeen = ws.fxSeen || {}; ws.fxSeen[res.id] = Date.now(); saveWs();
+        say($('vp-checkin-status'), fname + ' sent to everyone in ' + res.room.replace('R', 'RM') + '.', 'ok');
+      });
+    };
+    (checkedIn() ? go() : ensureIn().then(go)).catch(function (err) { say($('vp-checkin-status'), err.message, 'error'); });
     logEvent('fx', 'Special function', f.textContent.trim());
   });
   /** A Zip It! sent to my room by someone else plays here once. */
@@ -4230,7 +4598,7 @@
     Object.keys(ws.fxSeen).forEach(function (k) { if (Date.now() - ws.fxSeen[k] > 600000) delete ws.fxSeen[k]; });
     saveWs();
     if (f.by === me.call || Date.now() - new Date(f.at).getTime() > 90000) return;
-    if (f.kind === 'zip') zipIt();
+    if (f.kind === 'zip') zipIt(); else if (f.kind === 'popcorn') popcorn();
   }
   /* PULSE (owner, 2026-12-15: actions took too long to reach the other screens). Every 2.5 seconds
      the screen asks the server one cheap question, answered from its cache without opening a sheet:
@@ -4430,6 +4798,26 @@
     bookings.forEach(function (b) { if (b.date === today && b.status === 'In progress' && !ok[b.session]) ok[b.session] = 'testing'; });
     return ok;
   }
+  /*
+   * Function vs. room task (owner, 2026-12-17): when My room's task does not fit My session function,
+   * the VE TASK pane flashes slowly until it does. A Testing room takes READ, RECD, AUTH, TIME, LINK,
+   * VELP and DRAW only; an Observation, Tech Support or Setup room takes ADMN, ASET, ZOOM and VELP only.
+   * A room with no task (and WR) is not checked.
+   */
+  var TASK_FUNCS = {
+    'Testing': ['READ', 'RECD', 'AUTH', 'TIME', 'LINK', 'VELP', 'DRAW'],
+    'Observation': ['ADMN', 'ASET', 'ZOOM', 'VELP'], 'Tech Support': ['ADMN', 'ASET', 'ZOOM', 'VELP'], 'Setup': ['ADMN', 'ASET', 'ZOOM', 'VELP']
+  };
+  function taskCheck() {
+    var box = qs('.vp-mysession'), w = $('vp-taskwarn'); if (!box || !w) return;
+    var rm = el.myRoom.value, room = /^RM\d{1,2}$/.test(rm || '') ? 'R' + rm.slice(2) : '';
+    var r = room ? (rooms || []).filter(function (x) { return x.room === room; })[0] : null;
+    var task = r && (r.on || r.task) ? r.task : '', ok = TASK_FUNCS[task], fs = funcList(myPick.get());
+    var bad = !!(me && ok && fs.length && fs.some(function (f) { return ok.indexOf(f) < 0; }));
+    box.classList.toggle('is-taskwrong', bad);
+    w.hidden = !bad;
+    if (bad) w.textContent = room + ' is set to ' + task + ': My session function should be ' + ok.join(', ') + ' only.';
+  }
   function slotCheck() {
     var w = $('vp-slotwarn'); if (!w || !me) return;
     var ok = slotsOk(), today = centralDate(new Date(nowMs()));
@@ -4508,6 +4896,151 @@
   /* ============================================ panels: rearrange, pop out */
   // Each layout has four places (s1-s4). A VE can drag panels between them,
   // or press ⇄; the arrangement is kept per layout in this browser.
+  /* ======================= ASET pane (Setup layout, owner 2026-12-17) =======================
+   * Every applicant from today into tomorrow, in time order, one line each: time, applicant, exam,
+   * FRN/PIN, SQ/Age, status. The line takes the color of the room light they are in (WR, Testing…).
+   * Hover opens it to a few lines with time, name, PIN, SQ and age large and bold. Double-click loads
+   * it into Setup right under the list; double-click it again and Setup goes away. A line whose
+   * applicant has an alarm going in the Applicant Tracker flashes too.
+   */
+  var asetAlarm = {}, asetSu = null;
+  function asetOn() { return !!(work && work.getAttribute('data-layout') === 'setup'); }
+  function asetRoomOf(b) {
+    if (finished(b)) return '';
+    var su = suLatest(b), d = su ? su.data : {};
+    if (b.status === 'In progress' && !b.forced) return (b.where && b.where.room) || d.aroom || '';
+    if (d.aphase === 'Departed') return '';
+    return d.aroom || '';
+  }
+  function asetColor(room) {
+    if (!room) return '';
+    if (room === 'WR') return 'wr';
+    var r = (rooms || []).filter(function (x) { return x.room === room; })[0];
+    return r && r.task ? (ROOM_TASK_CLASS[r.task] || 'on') : 'on';
+  }
+  function asetStatus(b) {
+    if (b.forced) return 'Stopped';
+    if (b.status === 'In progress') return 'Testing';
+    if (b.status === 'Done' || b.status === 'Closed') return b.status;
+    return astatusOf(b) || b.status || 'Waiting';   // No Show, Rescheduled, Cancelled, Equipment… from Setup
+  }
+  function asetRender() {
+    var list = $('vp-aset-list'); if (!list) return;
+    if (!asetOn()) { list.innerHTML = ''; return; }
+    var from = new Date(el.date.value + 'T00:00:00').getTime();
+    var items = (bookings || []).filter(function (b) { return b.start && b.status !== 'Canceled' && b.status !== 'Cancelled'; })
+      .sort(function (a, b) { return new Date(a.start) - new Date(b.start); });
+    if (!items.length) { list.innerHTML = '<li class="vp-empty">No applicants today or tomorrow.</li>'; return; }
+    var lastDay = '', lastSess = '';
+    list.innerHTML = items.map(function (b) {
+      var day = b.date || centralDate(new Date(b.start)), head = '', newSess = false;
+      if (day !== lastDay) { head = '<li class="vp-aset__day" data-day="' + esc(day) + '">' + esc(dayLabel(day, true)) + '</li>'; lastDay = day; lastSess = ''; }
+      // A very thin line where one session ends and the next begins (owner, 2026-12-17).
+      if (lastSess && (b.session || '') !== lastSess) newSess = true;
+      lastSess = b.session || '';
+      var room = asetRoomOf(b), col = asetColor(room), sq = b.sq ? sqText(b.sq) : '', age = b.age != null ? String(b.age) : '';
+      var ex = (b.exams && b.exams.length ? b.exams : [b.exam || '']).join(' ');
+      var code = b.session || '', pw = paperworkOf(b);
+      return head + '<li class="vp-aset__it' + (newSess ? ' is-newsess' : '') + (col ? ' rm-' + col : '') + (asetSu && asetSu === b.id ? ' is-open' : '') + '" data-aset="' + esc(b.id) + '" data-t="' + new Date(b.start).getTime() + '" data-slot="' + esc(vSlot(code)) + '" data-day="' + esc(day) + '">' +
+        // One line (owner, 2026-12-17): 24-hour time, name, PIN, then exam, SQ / Age and status. FRN only on hover.
+        '<div class="vp-aset__one">' +
+          '<span class="vp-aset__t mono">' + esc(clock24(b.start)) + '</span>' +
+          '<span class="vp-aset__n"' + (pw.length ? ' title="Paperwork needed: ' + esc(pw.join(', ')) + '"' : '') + '>' + (pw.length ? '<span class="is-pw">' + esc(b.name || '') + '</span>' : esc(b.name || '')) + '</span>' +
+          '<span class="vp-aset__p mono">' + esc(b.pin || '—') + '</span>' +
+          '<span class="vp-aset__x">' + esc(ex) + '</span>' +
+          '<span class="vp-aset__q">' + (sq ? esc(sq) : '<span class="vp-sqtag is-needed">SQ</span>') + ' / ' + esc(age || '—') + '</span>' +
+          '<span class="vp-aset__s">' + esc(asetStatus(b)) + (room ? ' · ' + esc(room) : '') + '</span>' +
+        '</div>' +
+        '<div class="vp-aset__big">' +
+          '<div class="vp-aset__bt"><b class="mono">' + esc(clock24(b.start)) + '</b> <span>' + esc(sessionLabel(code)) + '</span></div>' +
+          '<div class="vp-aset__bn"><b' + (pw.length ? ' class="is-pw"' : '') + '>' + esc(b.name || '') + '</b> ' + (b.callsign ? '<span class="mono">' + esc(b.callsign) + '</span>' : '') + ' <span>' + esc(ex) + '</span></div>' +
+          (pw.length ? '<div class="vp-aset__pw">Paperwork needed: ' + esc(pw.join(', ')) + '</div>' : '') +
+          '<div class="vp-aset__bp"><span>FRN <b class="mono">' + esc(b.frn || '—') + '</b></span> <span>PIN <b class="vp-pin mono">' + esc(b.pin || '—') + '</b></span></div>' +
+          '<div class="vp-aset__bq"><span>SQ <b>' + (sq ? esc(sq) : 'Needed') + '</b></span> <span>Age <b>' + esc(age || '—') + '</b></span> <span>' + esc(asetStatus(b)) + (room ? ' · ' + esc(room) : '') + '</span></div>' +
+          '<div class="vp-aset__hint">Double-click to ' + (asetSu === b.id ? 'close Setup' : 'load into Setup') + '</div>' +
+        '</div></li>';
+    }).join('');
+    asetAlarmPaint();
+  }
+  /** 24-hour Central time, e.g. 18:15. */
+  function clock24(iso) {
+    try { return new Date(iso).toLocaleTimeString('en-GB', { timeZone: 'America/Chicago', hour: '2-digit', minute: '2-digit', hour12: false }); }
+    catch (e) { return centralClock(iso); }
+  }
+  /** Paperwork needed (owner, 2026-12-17): FRN, PIN, Phone or Address missing. The server sends the
+      list for every role; without it (demo, or an older server) it is worked out here. */
+  function paperworkOf(b) {
+    if (Array.isArray(b.paperwork)) return b.paperwork;
+    if (b.replacement || b.paperwork === null) return [];
+    var su = suLatest(b), d = su ? su.data : {};
+    var v = function (k) { return String(d[k] || b[k] || '').trim(); };
+    if (b.frn === undefined && b.phone === undefined) return [];   // an older server hides these from a VE: no way to tell
+    var miss = [];
+    if (!v('frn')) miss.push('FRN');
+    if (!v('pin')) miss.push('PIN');
+    if (!v('phone')) miss.push('Phone');
+    if (!v('street') || !v('city') || !v('state') || !v('zip')) miss.push('Address');
+    return miss;
+  }
+  function asetAlarmPaint() {
+    if (!asetOn()) return;
+    qsa('#vp-aset-list [data-aset]').forEach(function (li) {
+      var a = asetAlarm[li.getAttribute('data-aset')] || '';
+      li.classList.toggle('is-alarm', a === 'on');
+      li.classList.toggle('is-alarm-crit', a === 'crit');
+    });
+  }
+  /** Setup sits under the ASET list in the Setup layout, and back under the Tracker everywhere else. */
+  function asetPlaceSetup() {
+    var su = $('vp-setup'), box = $('vp-aset-su'), side = $('vp-side');
+    if (!su || !box || !side) return;   // the page before 2026-12-17 has no ASET pane
+    if (!su || !box || !side) return;
+    if (asetOn()) { if (su.parentNode !== box) box.appendChild(su); box.hidden = !asetSu; }
+    else { if (su.parentNode !== side) side.appendChild(su); box.hidden = true; asetSu = null; }
+  }
+  if ($('vp-aset-list')) $('vp-aset-list').addEventListener('dblclick', function (e) {
+    var li = e.target.closest('[data-aset]'); if (!li) return;
+    var id = li.getAttribute('data-aset'), b = bookings.filter(function (x) { return x.id === id; })[0]; if (!b) return;
+    var sel0 = window.getSelection && window.getSelection(); if (sel0) sel0.removeAllRanges();
+    // A second double-click closes Setup (on any line while it is open, owner 2026-12-17).
+    if (asetSu) { asetSu = null; $('vp-aset-su').hidden = true; asetRender(); return; }
+    asetSu = id; asetPlaceSetup(); $('vp-aset-su').hidden = false; suPick(b, true);
+    // …and the applicant goes into the Applicant pane (Review Purposes Only: no timer, not an attempt),
+    // unless an exam already started here is not reported yet.
+    if (ws.bookingId !== b.id) {
+      if (ws.recId && !ws.reported && examStarted()) say($('vp-su-status'), (el.applicant.value || 'The current applicant') + ' is not reported yet, so the Applicant pane keeps them.', 'error');
+      else { var keepDate = el.date.value, keepSlot = el.slot.value; loadBooking(b, null, { mode: 'review' });
+        // ASET keeps the session chosen in VE TASK; only the Applicant pane changes.
+        if (el.date.value !== keepDate || el.slot.value !== keepSlot) { el.date.value = keepDate; el.slot.value = keepSlot; ws.date = keepDate; ws.slot = keepSlot; saveWs(); } }
+    }
+    asetRender();
+    var sel = window.getSelection && window.getSelection(); if (sel) sel.removeAllRanges();   // a double-click selects a word
+  });
+  /** Scrolls the ASET list so this line (or day heading) is the first one at the top. */
+  function asetJump(li) {
+    var list = $('vp-aset-list'); if (!li || !list) return;
+    // Room under the last line, so any line (even late tonight) can come all the way to the top.
+    list.style.paddingBottom = Math.max(0, list.clientHeight - 40) + 'px';
+    var head = li.classList.contains('vp-aset__day') ? 0 : ((list.querySelector('.vp-aset__day') || {}).offsetHeight || 0);   // the day heading stays pinned on top
+    list.scrollTop += li.getBoundingClientRect().top - list.getBoundingClientRect().top - head;
+  }
+  function asetItems() { return [].slice.call($('vp-aset-list').querySelectorAll('[data-aset]')); }
+  // Now: the first applicant at or after the current time.
+  if ($('vp-aset-now')) $('vp-aset-now').addEventListener('click', function () {
+    var now = nowMs(), its = asetItems();
+    asetJump(its.filter(function (li) { return +li.getAttribute('data-t') >= now; })[0] || its[its.length - 1]);
+  });
+  // Session: the first applicant of the session chosen in VE TASK.
+  if ($('vp-aset-start')) $('vp-aset-start').addEventListener('click', function () {
+    var its = asetItems(), today = el.date.value, slot = vSlot(el.slot.value);
+    asetJump(its.filter(function (li) { return li.getAttribute('data-day') === today && li.getAttribute('data-slot') === slot; })[0]);
+  });
+  // Day: today from 00:00. Tomorrow: tomorrow from 00:00.
+  // (The day heading stays pinned at the top, so the jump goes to that day's first line.)
+  function asetDayFirst(ymd) { return asetItems().filter(function (li) { return li.getAttribute('data-day') === ymd; })[0]; }
+  if ($('vp-aset-day')) $('vp-aset-day').addEventListener('click', function () { var li = asetDayFirst(el.date.value); if (li) asetJump(li); else $('vp-aset-list').scrollTop = 0; });
+  if ($('vp-aset-tmrw')) $('vp-aset-tmrw').addEventListener('click', function () { asetJump(asetDayFirst(addDays(el.date.value, 1))); });
+
   var PANELS = {
     info:   { el: qs('.vp-info'),    title: 'Applicant' },
     timer:  { el: $('dash-session'), title: 'Exam Details' },
@@ -4520,7 +5053,10 @@
     // READ: Current Applicant strip, then the script left to right, then the rest in a row below.
     read:     { size: { s1: 'full', s2: 'narrow', s3: 'narrow', s4: 'narrow' }, order: { reader: 's1', info: 's2', list: 's3', timer: 's4' } },
     // MAIN ROOM: the standard panels, with Setup (Team Lead and up) down the side.
-    main:     { size: { s1: 'narrow', s2: 'wide', s3: 'narrow', s4: 'wide' },   order: { info: 's1', list: 's2', timer: 's3', reader: 's4' } }
+    main:     { size: { s1: 'narrow', s2: 'wide', s3: 'narrow', s4: 'wide' },   order: { info: 's1', list: 's2', timer: 's3', reader: 's4' } },
+    // SETUP (owner, 2026-12-17): Reader Applicant and the script across 3/4, ASET down the right; Applicant,
+    // Session Applicants and the Tracker small below. No timer pane (s4 is not shown).
+    setup:    { size: { s1: 'full', s2: 'narrow', s3: 'narrow', s4: 'none' },   order: { reader: 's1', info: 's2', list: 's3', timer: 's4' } }
   };
   var SLOTS = ['s1', 's2', 's3', 's4'];
   // December 10, 2026: every saved panel arrangement goes back to its layout's places once,
@@ -5558,10 +6094,12 @@
   // (profile.get / profile.save). Contact details come from VE Roster.
   var NOTIFY_DEFAULT = { telegram: 'all', email: 'all', sms: 'urgent', hoip: 'off' };
   var NOTIFY_CHANNELS = [['telegram', 'Telegram'], ['email', 'Email'], ['sms', 'Text message'], ['hoip', 'HoIP call']];
-  var NOTIFY_CHOICES = [['all', 'All page-outs'], ['soon', 'Soon and Urgent'], ['urgent', 'Urgent only'], ['off', 'Off']];
+  /** The "Soon" urgency shows as "Help Needed" (owner, 2026-12-17); the stored value stays Soon. */
+  function urgLabel(u) { return u === 'Soon' ? 'Help Needed' : u || 'Routine'; }
+  var NOTIFY_CHOICES = [['all', 'All page-outs'], ['soon', 'Help Needed and Urgent'], ['urgent', 'Urgent only'], ['off', 'Off']];
   function notifySummary(n) {
     n = n || NOTIFY_DEFAULT;
-    var word = { all: 'All', soon: 'Soon and Urgent', urgent: 'Urgent only', off: 'Off' };
+    var word = { all: 'All', soon: 'Help Needed and Urgent', urgent: 'Urgent only', off: 'Off' };
     return NOTIFY_CHANNELS.map(function (c) { return c[1] + ': ' + (word[n[c[0]]] || word[NOTIFY_DEFAULT[c[0]]]); }).join(' · ');
   }
   function loadProfile() {
@@ -5570,6 +6108,7 @@
     call('profile.get').then(function (res) {
       var p = res.profile || {};
       $('vp-me-tag').textContent = p.call + ' · ' + p.role;
+      if ($('vp-pin-user')) $('vp-pin-user').value = p.call || '';
       $('vp-me-facts').innerHTML = [['Name', p.name], ['Mobile (M)', p.mobile || '—'], ['Home (H)', p.home || '—'],
         ['HoIP Ext', p.hoip || '—'], ['Email', p.email || '—']].map(function (f) {
         return '<dt>' + esc(f[0]) + '</dt><dd>' + esc(f[1]) + '</dd>';
@@ -5601,6 +6140,41 @@
         pickLocalTz(); tick();
         say(st, 'Saved.', 'ok');
       }).catch(function (err) { say(st, err.message, 'error'); });
+  });
+  /*
+   * Change My PIN (owner, 2026-12-17). Code.gs checks all of this again (pinProblem_, setOwnPin_);
+   * the page checks first only to save a trip. The answer carries a new sign-in, because the change
+   * ends every sign-in made with the previous PIN, this one included.
+   */
+  function pinProblem(pin) {
+    pin = String(pin == null ? '' : pin);
+    if (!/^\d+$/.test(pin)) return 'A PIN may contain digits only.';
+    if (pin.length < 6 || pin.length > 12) return 'A PIN must be 6 to 12 digits long.';
+    if (/^(\d)\1+$/.test(pin)) return 'A PIN may not repeat a single digit.';
+    if (/^(\d{2,4})\1+$/.test(pin)) return 'A PIN may not repeat a short pattern, such as 121212.';
+    if ('01234567890123456789'.indexOf(pin) >= 0 || '98765432109876543210'.indexOf(pin) >= 0)
+      return 'A PIN may not be a run of consecutive digits, such as 123456.';
+    return '';
+  }
+  if ($('vp-pin-form')) $('vp-pin-form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var st = $('vp-pin-status'), cur = $('vp-pin-cur').value.trim(), p1 = $('vp-pin-new').value.trim(), p2 = $('vp-pin-new2').value.trim();
+    var stop = function (msg, id) { say(st, msg, 'error'); $(id).focus(); };
+    if (!cur) return stop('Enter your current PIN.', 'vp-pin-cur');
+    var bad = pinProblem(p1);
+    if (bad) return stop(bad, 'vp-pin-new');
+    if (p1 !== p2) return stop('The new PIN and its confirmation do not match.', 'vp-pin-new2');
+    if (p1 === cur) return stop('The new PIN must differ from the current PIN.', 'vp-pin-new');
+    say(st, 'Changing the PIN…');
+    call('profile.pin', { current: cur, pin: p1, confirm: p2 }).then(function (res) {
+      if (res.token) {
+        token = res.token; store.set(SS, 'vp-token', token);
+        if (settings.remember) store.set(LS, 'vp-token', token);
+      }
+      ['vp-pin-cur', 'vp-pin-new', 'vp-pin-new2'].forEach(function (id) { $(id).value = ''; });
+      say(st, (DEMO ? 'Demo: no PIN was changed. ' : '') + 'Your PIN has been changed. Sign-ins on other devices have ended.' +
+        (res.notified && res.notified.length ? ' A notice was sent ' + res.notified.map(function (x) { return 'by ' + x; }).join(' and ') + '.' : ''), 'ok');
+    }).catch(function (err) { say(st, err.message, 'error'); });
   });
   /** "Use this time zone for VE Local Time", under My Settings' time zone (added here, not in the page). */
   function tzLocalBox() {
@@ -5698,8 +6272,9 @@
   function pinSourceText(v) {
     if (!v || !v.hasPin) return 'No PIN yet. The VE can get one with /pin in the bot.';
     var src = v.pinSource || '';
-    if (/^manual/.test(src)) { var p = src.split(' '); return 'Set by hand by ' + (p[1] || '?') + (p[2] ? ' on ' + p[2] : '') + '. It stays until the VE changes it with /pin in the bot.'; }
+    if (/^manual/.test(src)) { var p = src.split(' '); return 'Set by hand by ' + (p[1] || '?') + (p[2] ? ' on ' + p[2] : '') + '. It stays until the VE changes it in My Settings or with /pin in the bot.'; }
     if (src === 'bot') return 'Changed by the VE with /pin in the bot.';
+    if (/^self/.test(src)) { var s = src.split(' '); return 'Chosen by the VE in My Settings' + (s[1] ? ' on ' + s[1] : '') + '.'; }
     if (src === 'email') return 'Emailed to the VE.';
     return 'PIN is set.';
   }
@@ -5744,7 +6319,7 @@
         '<td data-label="VECs">' + esc((v.vecs || []).join(', ') || '—') + '</td>' +
         '<td data-label="Expires">' + expiryCell(v) + '</td>' +
         '<td data-label="Sessions" class="num">' + (v.sessions90 || 0) + '</td>' +
-        '<td data-label="PIN">' + (v.hasPin ? pill(/^manual/.test(v.pinSource || '') ? 'Set by hand' : v.pinSource === 'bot' ? 'Set by VE' : 'Set', 'yes') : pill('Not set', 'pending')) + '</td>' +
+        '<td data-label="PIN">' + (v.hasPin ? pill(/^manual/.test(v.pinSource || '') ? 'Set by hand' : v.pinSource === 'bot' || /^self/.test(v.pinSource || '') ? 'Set by VE' : 'Set', 'yes') : pill('Not set', 'pending')) + '</td>' +
         // What the server allows: an Overlord edits anyone; others edit themselves or a lower role.
         // Deactivating is for Overlords only, never their own account; reactivating is open to Admins.
         '<td class="actions">' + (v.call === me.call || isOL || rank(v.role) < rank(me.role)
@@ -5928,40 +6503,51 @@
     }
     return activeVes();
   }
-  function poChannels() {
-    return Array.prototype.map.call(poForm.querySelectorAll('input[name="vp-po-ch"]:checked'), function (c) { return c.value; });
+  /* The urgency decides the channels (owner, 2026-12-16), as Code.gs PAGEOUT_TIERS does:
+     Routine: Telegram in the session's circle only. Help Needed: the session's circle and the red
+     (PARC EXAM Communications) and white (PARC VE Team) circles, email, and the HoIP team page.
+     Urgent: all of that and a text message. The boxes show it and cannot be changed. */
+  var PO_TIERS = { Routine: ['telegram'], Soon: ['telegram', 'email', 'hoip'], Urgent: ['telegram', 'email', 'hoip', 'sms'] };
+  function poChannels() { return (PO_TIERS[$('vp-po-urgency').value] || PO_TIERS.Routine).slice(); }
+  function poTierBoxes() {
+    var ch = poChannels();
+    Array.prototype.forEach.call(poForm.querySelectorAll('input[name="vp-po-ch"]'), function (c) {
+      c.checked = ch.indexOf(c.value) >= 0; c.disabled = true;
+    });
   }
+  function poCircles() { return $('vp-po-urgency').value === 'Routine' ? 'the session\'s Telegram circle' : 'the session\'s Telegram circle, PARC EXAM Communications and PARC VE Team'; }
   function poMessage() {
     var d = $('vp-po-date').value, t = $('vp-po-time').value;
     var when = d ? new Date(d + 'T12:00:00Z').toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' }) : '(date)';
     var tm = t ? new Date('2000-01-01T' + t).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : '(time)';
     var need = +$('vp-po-need').value || 1;
     var urg = $('vp-po-urgency').value;
-    var lead = urg === 'Urgent' ? 'URGENT PARC VE PAGE-OUT' : urg === 'Soon' ? 'PARC VE page-out: short-handed' : 'PARC VE page-out';
+    var lead = urg === 'Urgent' ? 'URGENT PARC VE PAGE-OUT' : urg === 'Soon' ? 'PARC VE page-out: HELP NEEDED, short-handed' : 'PARC VE page-out';
     var note = $('vp-po-note').value.trim();
     return lead + '\n' + when + ', ' + tm + ' Central\n' +
       'We need ' + need + ' VE' + (need === 1 ? '' : 's') + '.' + (note ? '\n' + note : '') +
-      '\nAnswer with your link: I can cover / Can\'t make it\n— ' + (me ? me.call : '') + ', PARC VE Team';
+      // Routine is a circle post only: there is no personal answer link to point to.
+      (urg === 'Routine' ? '' : '\nAnswer with your link: I can cover / Can\'t make it') + '\n— ' + (me ? me.call : '') + ', PARC VE Team';
   }
   function poPreview() {
+    poTierBoxes();
     $('vp-po-preview').textContent = poMessage();
     var r = poRecipients(), ch = poChannels();
-    var reach = { telegram: 0, email: 0, sms: 0 }, none = [];
-    r.forEach(function (v) {
+    var reach = { email: 0, sms: 0 }, none = [];
+    var personal = ch.indexOf('email') >= 0 || ch.indexOf('sms') >= 0;
+    if (personal) r.forEach(function (v) {
       var any = false;
-      // Live, the bot can only DM VEs who have linked Telegram (see linkTelegramUsers in Code.gs).
-      if (ch.indexOf('telegram') >= 0 && v.telegram && (DEMO || v.telegramLinked)) { reach.telegram++; any = true; }
       if (ch.indexOf('email') >= 0 && v.email) { reach.email++; any = true; }
       if (ch.indexOf('sms') >= 0 && v.phone) { reach.sms++; any = true; }
       if (!any) none.push(v.call);
     });
-    var parts = [];
-    if (ch.indexOf('telegram') >= 0) parts.push(reach.telegram + ' by Telegram');
-    if (ch.indexOf('email') >= 0) parts.push(reach.email + ' by email');
-    if (ch.indexOf('sms') >= 0) parts.push(reach.sms + ' by text');
-    $('vp-po-count').textContent = 'Goes to ' + r.length + ' VE' + (r.length === 1 ? '' : 's') +
-      (parts.length ? ': ' + parts.join(', ') + '.' : '. Choose at least one channel.') +
-      (none.length ? ' No contact on these channels for ' + none.join(', ') + '.' : '');
+    var parts = ['posted in ' + poCircles()];
+    if (ch.indexOf('email') >= 0) parts.push('emailed to ' + reach.email + ' VE' + (reach.email === 1 ? '' : 's'));
+    if (ch.indexOf('sms') >= 0) parts.push('texted to ' + reach.sms);
+    if (ch.indexOf('hoip') >= 0) parts.push('the HoIP team page is called (/needves)');
+    $('vp-po-count').textContent = 'This page-out is ' + parts.join('; ') + '.' +
+      (personal ? ' Each VE is emailed or texted only if their notification settings accept ' + urgLabel($('vp-po-urgency').value) + '.' : '') +
+      (none.length ? ' No email or phone for ' + none.join(', ') + '.' : '');
   }
   poForm.addEventListener('input', poPreview);
   poForm.addEventListener('change', function (e) {
@@ -5995,13 +6581,14 @@
     e.preventDefault();
     var st = $('vp-po-status'), r = poRecipients(), ch = poChannels();
     if (!$('vp-po-date').value || !$('vp-po-time').value) { say(st, 'Set the session date and time.', 'error'); return; }
-    if (!r.length) { say(st, 'Choose at least one VE.', 'error'); return; }
-    if (!ch.length) { say(st, 'Choose at least one channel.', 'error'); return; }
+    var personal = ch.indexOf('email') >= 0 || ch.indexOf('sms') >= 0;
+    if (personal && !r.length) { say(st, 'Choose at least one VE.', 'error'); return; }
     say(st, '');
     confirmUse('Are You Sure You Want to Send This Page-Out?',
       '<p class="vp-abuse-note"><strong>Misuse of VE Page-Out can result in removal of your access to this function.</strong></p>' +
-      '<p>To <strong>' + r.length + ' VE' + (r.length === 1 ? '' : 's') + '</strong> by ' + esc(ch.join(', ').replace('sms', 'text').replace('hoip', 'HoIP call')) +
-        ', on whichever of these each VE accepts for ' + esc($('vp-po-urgency').value) + ' page-outs. Messages cannot be recalled once sent.</p>' +
+      '<p>' + esc(urgLabel($('vp-po-urgency').value)) + ': posted in ' + esc(poCircles()) +
+        (personal ? '; ' + (ch.indexOf('sms') >= 0 ? 'emailed and texted' : 'emailed') + ' to <strong>' + r.length + ' VE' + (r.length === 1 ? '' : 's') + '</strong> whose notification settings accept it' : '') +
+        (ch.indexOf('hoip') >= 0 ? '; and the HoIP team page is called (/needves)' : '') + '. Messages cannot be recalled once sent.</p>' +
       '<p class="vp-preview">' + esc(poMessage()) + '</p>', 'Send Page-Out'
     ).then(function (ok) {
       if (!ok) return;
@@ -6013,7 +6600,9 @@
         channels: ch, recipients: r.map(function (v) { return v.call; })
       } }).then(function (res) {
         $('vp-po-send').disabled = false;
-        say(st, (DEMO ? 'Demo: not actually sent. ' : '') + 'Page-out sent to ' + res.delivered + ' VE' + (res.delivered === 1 ? '' : 's') +
+        say(st, (DEMO ? 'Demo: not actually sent. ' : '') + 'Page-out posted in ' + poCircles() +
+          (personal ? '; reached ' + res.delivered + ' VE' + (res.delivered === 1 ? '' : 's') + ' by email or text' : '') +
+          (res.teamPage ? '; the HoIP team page is being called' : '') +
           (res.skipped && res.skipped.length ? '. Not reached: ' + res.skipped.join(', ') : '.') +
           (res.byPreference && res.byPreference.length ? ' By their own notification settings: ' + res.byPreference.join(', ') + '.' : ''), 'ok');
         loadPageouts();
@@ -6031,7 +6620,7 @@
         var when = new Date(p.date + 'T12:00:00Z').toLocaleDateString([], { month: 'short', day: 'numeric', timeZone: 'UTC' });
         var tm = p.time ? new Date('2000-01-01T' + p.time).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : '';
         return '<tr><td class="num">' + esc(localWhen(p.sent)) + '</td>' +
-          '<td>' + esc(when + ' ' + tm) + (p.urgency === 'Urgent' ? ' ' + pill('Urgent', 'fail') : '') + '</td>' +
+          '<td>' + esc(when + ' ' + tm) + (p.urgency === 'Urgent' ? ' ' + pill('Urgent', 'fail') : p.urgency === 'Soon' ? ' ' + pill('Help Needed', 'soon') : '') + '</td>' +
           '<td class="num">' + esc(p.need) + '</td>' +
           '<td class="num">' + (p.recipients || []).length + '</td>' +
           '<td class="num">' + (yes >= p.need ? pill(yes + ' ✓', 'yes') : yes) + '</td>' +

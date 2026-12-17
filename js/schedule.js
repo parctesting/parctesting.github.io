@@ -30,6 +30,8 @@
   /** Candidates at or under this age are shown youth sessions.
    *  NOTE: ARRL VEC youth eligibility normally stops at UNDER 18. Change this
    *  to 17 if an 18-year-old should not be offered the youth calendar. */
+  // The HandiHam calendar's Calendly slug (see normalize). Booked from its own link only.
+  var HANDIHAM_SLUGS = ['exam-sessions-e-any-exam-pm-5-2-short-noti-clone'];
   var YOUTH_MAX_AGE = 18;
 
   var root = document.getElementById('schedule');
@@ -239,6 +241,14 @@
     var existing = readAudience();
     if (existing) { start(existing); return; }
 
+    /* ?audience=general (the VE Portal's PARC Schedule button): skip the question
+       and show the general calendar, exactly as "Prefer Not to Say" does. Nothing
+       about age is asked or read. The youth calendar is deliberately not reachable
+       this way: it shows only after a youth date of birth is entered. */
+    try {
+      if (new URLSearchParams(location.search).get('audience') === 'general') { start('general'); return; }
+    } catch (e) { /* a very old browser: the question shows as usual */ }
+
     var form = document.getElementById('age-form');
     var err = document.getElementById('age-error');
     if (form) form.addEventListener('submit', function (e) {
@@ -351,6 +361,15 @@
   function normalize(data) {
     if (!data) return data;
     var isYouth = function (l) { return l === 'Y' || l === 'YOUTH'; };
+    /* The HandiHam calendar (accessible testing) is named "Exam Sessions F (HandiHam)", and
+       the Worker built before 2026-12-17 took it for calendar F. Its times are for candidates
+       with an approved accommodation and are booked from the HandiHam link, so they are never
+       shown here, whichever letter a reply gives them. */
+    var handiham = function (x) { return !!x && HANDIHAM_SLUGS.indexOf(x.slug) >= 0; };
+    data.sources = (data.sources || []).filter(function (s) { return !handiham(s); });
+    (data.slots || []).forEach(function (slot) {
+      slot.sessions = (slot.sessions || []).filter(function (x) { return !handiham(x); });
+    });
     (data.sources || []).forEach(function (s) {
       if (isYouth(s.letter)) { s.letter = 'Y'; s.youth = true; s.label = s.label || 'Youth'; }
     });

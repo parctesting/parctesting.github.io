@@ -249,7 +249,9 @@ async function resolveEventTypes(includeYouth) {
   const wanted = includeYouth ? SESSIONS.concat([YOUTH]) : SESSIONS;
   const out = [];
   for (const s of wanted) {
-    const hit = list.find((e) => s.match.test(e.name || ''));
+    // "Exam Sessions F (HandiHam)" also matches /Exam Sessions F\b/: it is the accessible-testing
+    // calendar, booked from its own link, and must never stand in for calendar F (2026-12-17).
+    const hit = list.find((e) => s.match.test(e.name || '') && !/handiham/i.test(e.name || ''));
     if (hit) out.push({ letter: s.letter, uuid: hit.uuid, slug: hit.slug, name: hit.name, youth: !!s.youth });
   }
   return out;

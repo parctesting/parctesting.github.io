@@ -2220,6 +2220,10 @@ h2.doc-section {
 .booking-alert > :last-child { margin-bottom: 0; }
 .booking-alert ul { margin: var(--sp-2) 0 0; padding-left: var(--sp-5); }
 .booking-alert li { margin-bottom: var(--sp-1); }
+/* The FCC notice on the online exam pages (owner, 2026-12-16: make the rule on following
+   examiner instructions prominent). A heading inside the red notice box. */
+.booking-alert.fcc-notice h2 { font-size: var(--step-1); margin: 0 0 var(--sp-2); }
+.booking-alert.fcc-notice .btn-row { margin-top: var(--sp-3); }
 
 /* A row of buttons inside page content. The owner prefers buttons to text links
    for moving between pages (2026-09-15), so "see this page" references are buttons. */
