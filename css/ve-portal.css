@@ -1347,9 +1347,9 @@ html.vp-scroll-hold { overflow: hidden; }
 .vp-test-banner strong { font-weight: 800; letter-spacing: .02em; }
 
 /* ======================= Overlord Layout (owner, 2026-12-19) =======================
-   The Main Room layout with the ASET pane down the left. Choosing an applicant (in ASET, the Tracker or
-   Session Applicants) opens Setup right under the ASET list, and the two stay pinned together under the
-   Room Status Bar and the Team Lead pane while the middle scrolls; the Tracker column pins on the right. */
+   The Main Room layout with the ASET pane down the left, pinned under the Room Status Bar and the Team
+   Lead pane while the middle scrolls. The Applicant Tracker with Setup under it pins on the right, as in
+   the Main Room layout (owner, 2026-12-19: Tracker above Setup; Setup no longer opens under ASET here). */
 .vp-work[data-layout="main"][data-screen="ol"] > .vp-aset { display: flex; }
 .vp-work[data-layout="main"][data-screen="ol"].has-setup {
   grid-template-columns: minmax(18rem, 22rem) minmax(0, 1fr) minmax(21rem, 25rem);
@@ -1417,3 +1417,13 @@ html.vp-scroll-hold { overflow: hidden; }
   .vp-work > .vp-aset.has-su .vp-aset__list { height: auto; max-height: 13rem; min-height: 7rem; }
   .vp-work > .vp-aset .vp-aset__su { flex: none; max-height: none; min-height: 0; overflow: visible; }
 }
+/* Team Lead pane and ExamTools (owner, 2026-12-19): blue = checked in here, not on the ExamTools session
+   (white on #1565C0, about 5.8:1); orange = on the ExamTools session, not checked in (black on #FF8F00,
+   the 3-VE warning's colors, about 9.6:1), in a box of its own. The same in dark mode. */
+.vp-tl__ves li.is-noet, .vp-tl__ves li.is-etonly, .vp-tl__vkey { border-radius: 3px; padding: 0 .25em; }
+.vp-tl__ves li.is-noet, .vp-tl__vkey.is-noet { background: #1565C0; color: #fff; }
+.vp-tl__ves li.is-etonly, .vp-tl__vkey.is-etonly { background: #FF8F00; color: #000; }
+.vp-tl__ves li.is-noet *, .vp-tl__ves li.is-etonly * { color: inherit; }
+.vp-tl__ves li.is-noet + li, .vp-tl__ves li.is-etonly + li { margin-top: 1px; }
+.vp-tl__vkey { font-weight: 700; }
+.vp-tl--etonly { --tl-c: #FF8F00; }

@@ -413,7 +413,7 @@
   // Every change is recorded with the VE who made it. The server does this for
   // the live portal; the demo keeps the same log in this browser.
   var READ_ONLY = { 'me': 1, 'profile.get': 1, 'history.list': 1, 'schedule.list': 1, 'results.list': 1, 'phonebook.list': 1, 'manifest.list': 1, 'pageout.list': 1,
-    'session.roster': 1, 'exam.crew': 1, 'obs.list': 1, 'calendar.status': 1, 'replacement.list': 1, 'retest.list': 1, 'activity.list': 1, 'exam.timer': 1, 'exam.elig': 1, 'exam.records': 1, 'dispositions.list': 1, 'pulse': 1 };
+    'session.roster': 1, 'exam.crew': 1, 'obs.list': 1, 'replacement.list': 1, 'retest.list': 1, 'activity.list': 1, 'exam.timer': 1, 'exam.elig': 1, 'exam.records': 1, 'dispositions.list': 1, 'pulse': 1 };
   function auditText(a, r) {
     var rec = r.rec || {}, v = r.ve || {}, p = r.pageout || {}, sq = function (x) { return String(x || '').replace(/^OTHER:/, ''); };
     switch (a) {
@@ -1142,25 +1142,6 @@
         var dd = centralDate(new Date(x.at)); return (!d.from || dd >= d.from) && (!d.to || dd <= d.to);
       }).slice().reverse() };
     }
-    if (action === 'calendar.status') {
-      demoNeed('Admin');
-      return { ok: true, state: db.calendar || {}, log: (db.calLog || []).slice().reverse() };
-    }
-    if (action === 'calendar.suspend') {
-      demoNeed('Admin');
-      var c = String(d.choice);
-      if (c !== 'day' && !(+c >= 1 && +c <= 12)) throw new Error('Choose 1 to 12 hours, or DAY.');
-      var until = pushUntil(c).toISOString();
-      db.calendar = { until: until, choice: c, by: me.call, at: new Date().toISOString() };
-      (db.calLog = db.calLog || []).push({ at: new Date().toISOString(), by: me.call, action: 'Pushed ' + pushLabel(c), until: until });
-      demoSave(db); return { ok: true, until: until };
-    }
-    if (action === 'calendar.resume') {
-      demoNeed('Admin');
-      db.calendar = {};
-      (db.calLog = db.calLog || []).push({ at: new Date().toISOString(), by: me.call, action: 'Cleared', until: '' });
-      demoSave(db); return { ok: true };
-    }
     if (action === 'replacement.create') {
       demoNeed('Admin');
       var nm = String(d.forName || '').trim();
@@ -1648,7 +1629,7 @@
     if (!current || current.hidden) selectTab($('tab-session'));
     else selectTab(current);
     if (rank(me.role) >= 1) refreshBoardCount();
-    if (rank(me.role) >= 2) { refreshManifestCount(); loadCalendar(); } else { calState = null; renderCalChip(); }
+    if (rank(me.role) >= 2) refreshManifestCount();
     // Everyone starts as VELP (owner, 2026-12-09) until they choose another function.
     if (!myPick.get()) { myPick.set('VELP'); onMyFunc(); }
     pickLocalTz(); tick();
@@ -1767,6 +1748,18 @@
       '<button type="button" class="btn" id="vp-crew-note-add">Add Note</button></div>');
   })();
 
+  /*
+   * Next Available is gone (owner, 2026-12-19: "it will not work for us"). It hid times on PARC's calendar
+   * page only, while Calendly kept taking bookings in the pushed hours. Its tab, panel, header chip and
+   * Quick Guide sentence come off the page here, before the tab list is built, so the page in service
+   * needs no change. Old pushes still read properly in the Activity Log.
+   */
+  ['tab-calendar', 'panel-calendar', 'vp-cal-chip'].forEach(function (id) { var n = $(id); if (n && n.parentNode) n.parentNode.removeChild(n); });
+  (function () {
+    var said = 'Next Available pushes the earliest bookable time 1 to 12 hours ahead, or to 5:00 AM the next morning (DAY), never past 5:00 AM the next morning. ';
+    qsa('#dash-help p').forEach(function (p) { if (p.innerHTML.indexOf(said) >= 0) p.innerHTML = p.innerHTML.replace(said, ''); });
+  })();
+
   /* ------------------------------------------------------------------ tabs */
   var tabs = Array.prototype.slice.call(document.querySelectorAll('.vp-tab'));
   function selectTab(tab) {
@@ -1795,7 +1788,6 @@
     if (id === 'tab-phonebook') loadPhonebook();
     if (id === 'tab-manifest') loadManifest();
     if (id === 'tab-pageout') { loadPageoutForm(); loadPageouts(); }
-    if (id === 'tab-calendar') loadCalendar();
     if (id === 'tab-activity') loadActivity();
     if (id === 'tab-history') loadHistory();
     if (id === 'tab-profile') loadProfile();
@@ -3491,10 +3483,11 @@
   }
   function suPick(b, quiet) {
     suOpen = b; ws.suId = b.id; ws.suAt = new Date().toISOString(); saveWs();
-    // With ASET on (Setup layout, Overlord Layout), Setup always opens right under the ASET list, whatever
-    // opened it: the Tracker, Session Applicants or ASET itself (owner, 2026-12-19). Before, only an ASET
-    // double-click showed it there; anything else filled a Setup pane that stayed folded away.
-    if (asetOn()) { asetSu = b.id; asetPlaceSetup(); asetSuShow(true); }
+    // With ASET on, the applicant's line in ASET opens, whatever opened Setup: the Tracker, Session Applicants
+    // or ASET itself (owner, 2026-12-19). In the Setup layout Setup shows right under the ASET list; before,
+    // only an ASET double-click showed it there and anything else filled a Setup pane that stayed folded away.
+    // In the Overlord Layout Setup is under the Applicant Tracker on the right (asetPlaceSetup).
+    if (asetOn()) { asetSu = b.id; asetPlaceSetup(); }
     $('vp-su-empty').hidden = true; $('vp-su-form').hidden = false;
     suFill(b); suWas(); renderSchedule();
     if (asetOn()) asetScrollTo(b.id);
@@ -3858,6 +3851,39 @@
    * it with their exam codes, a line, then every VE checked in to it: callsign, first name, check-in
    * time, function. A Testing room's number turns red with fewer than 3 VEs and orange with 3.
    */
+  /*
+   * ExamTools in the Team Lead pane (owner, 2026-12-19): a VE checked in here who is not on the session's
+   * ExamTools roster shows blue; a VE on the ExamTools roster who is not checked in here shows orange, in
+   * a box of their own (they have no room). The team leads kept on ExamTools by design are not listed, as
+   * on the Session Board. The roster is the bot's reading of ExamTools (every 5 minutes, MAIN sessions
+   * only, so none for Specials), fetched with the read-only session.roster for the session the pane
+   * shows, at most every 3 minutes and only while the pane is open and the page is in view.
+   */
+  var tlEt = { key: '', at: 0, busy: false, calls: null, updated: '', prot: [], ves: [] };
+  function tlEtFor(date, slot) {
+    var key = date + '|' + slot;
+    if (key !== tlEt.key) tlEt = { key: key, at: 0, busy: false, calls: null, updated: '', prot: [], ves: [] };
+    if (slot && !tlEt.busy && Date.now() - tlEt.at > 180000 && !document.hidden) {
+      tlEt.busy = true;
+      call('session.roster', { date: date, slot: slot }).then(function (res) {
+        if (tlEt.key !== key) return;
+        var et = res && res.examtools;
+        tlEt.calls = et && et.calls ? et.calls.map(function (c) { return String(c).toUpperCase(); }) : null;
+        tlEt.updated = et && et.updated || '';
+        tlEt.prot = (res && res.etProtected || []).map(function (c) { return String(c).toUpperCase(); });
+        tlEt.ves = res && res.ves || [];
+        tlEt.at = Date.now(); tlEt.busy = false;
+        try { renderRooms(); } catch (e) {}
+      }, function () { if (tlEt.key === key) { tlEt.at = Date.now(); tlEt.busy = false; } });   // try again in 3 minutes
+    }
+    return tlEt;
+  }
+  // The pane's key (on the page) gains the orange line here, so the page in service needs no change.
+  (function () {
+    var key = document.querySelector('#vp-tl .vp-tl__key');
+    if (key && !key.querySelector('.vp-tl__vkey')) key.insertAdjacentHTML('beforeend',
+      ' <span class="vp-tl__vkey is-noet">VE</span> Checked in, not on ExamTools <span class="vp-tl__vkey is-etonly">VE</span> On ExamTools, not checked in');
+  })();
   function renderTL(occ) {
     var pane = $('vp-tl'), grid = $('vp-tl-grid'); if (!pane || !grid) return;
     // Not in the Timer or Reader layouts; hidden (folded) by default in the Setup layout (owner, 2026-12-17).
@@ -3869,7 +3895,22 @@
     tlApply();
     if (folded) return;
     var ves = sessionVes[el.date.value + '|' + el.slot.value] || sessionVes[vKey(el.date.value + '|' + el.slot.value)] || [];
-    grid.innerHTML = rooms.map(function (r) {
+    var et = tlEtFor(el.date.value, el.slot.value);
+    var etWhen = et.updated ? ' (ExamTools read ' + utcTime(et.updated) + 'Z)' : '';
+    var inCalls = ves.map(function (v) { return String(v.call).toUpperCase(); });
+    var etOnly = (et.calls || []).filter(function (c) { return inCalls.indexOf(c) < 0 && et.prot.indexOf(c) < 0; });
+    var etBox = !etOnly.length ? '' : '<div class="vp-tl__box vp-tl--etonly"><div class="vp-tl__bh">ExamTools - Not Checked In</div><ul class="vp-tl__ves">' +
+      etOnly.map(function (c) {
+        var rv = et.ves.filter(function (v) { return String(v.call).toUpperCase() === c; })[0];
+        // Not on this session's roster at all: the VE Manifest has the name, if this screen has loaded it.
+        if (!rv) rv = (manifest || []).filter(function (m) { return String(m.call).toUpperCase() === c; }).map(function (m) { return { call: c, name: m.name }; })[0];
+        var first = rv ? String(rv.name || '').trim().split(/\s+/)[0] || '' : '';
+        if (/^sample$/i.test(first)) first = String(rv.name || '').trim().split(/\s+/).pop();   // demo names start "Sample"
+        return '<li class="is-etonly" title="' + esc(c + ' is on the ExamTools session but not checked in here' + (rv && rv.absent ? ' (marked absent)' : '') + etWhen + '.') + '">' +
+          '<span class="vp-tl__vc mono">' + esc(c) + '</span>' + (first ? ' <span class="vp-tl__vn">' + esc(first) + '</span>' : '') +
+          (rv && rv.absent ? ' <span class="vp-tl__vf">Absent</span>' : '') + '<span class="sr-only"> (not checked in)</span></li>';
+      }).join('') + '</ul></div>';
+    grid.innerHTML = etBox + rooms.map(function (r) {
       var people = occ[r.room] || [];
       var open = r.room === 'WR' ? r.on : r.on && !!r.task;
       var mode = r.room === 'WR' ? (open || people.length ? 'Waiting' : 'Closed') : (open ? r.task : people.length ? 'Occupied' : 'Closed');
@@ -3885,8 +3926,11 @@
       var vl = here.map(function (v) {
         var first = String(v.name || '').trim().split(/\s+/)[0] || '';
         if (/^sample$/i.test(first)) first = String(v.name || '').trim().split(/\s+/).pop();   // demo names start "Sample"
-        return '<li><span class="vp-tl__vc mono">' + esc(v.call) + '</span> <span class="vp-tl__vn">' + esc(first) + '</span>' +
-          ' <span class="vp-tl__vt mono">' + (v.checkin ? esc(clock24(v.checkin)) : '—') + '</span> <span class="vp-tl__vf">' + esc(v.func || '—') + '</span></li>';
+        var noEt = !!et.calls && et.calls.indexOf(String(v.call).toUpperCase()) < 0;
+        return '<li' + (noEt ? ' class="is-noet" title="' + esc(v.call + ' is checked in here but not on the ExamTools session' + etWhen + '. Use /addve to add them.') + '"' : '') + '>' +
+          '<span class="vp-tl__vc mono">' + esc(v.call) + '</span> <span class="vp-tl__vn">' + esc(first) + '</span>' +
+          ' <span class="vp-tl__vt mono">' + (v.checkin ? esc(clock24(v.checkin)) : '—') + '</span> <span class="vp-tl__vf">' + esc(v.func || '—') + '</span>' +
+          (noEt ? '<span class="sr-only"> (not on ExamTools)</span>' : '') + '</li>';
       }).join('');
       return '<div class="vp-tl__box vp-tl--' + kind + (open ? '' : ' is-closed') + '">' +
         '<div class="vp-tl__bh"><span class="vp-tl__id' + warn + '"' + (warn ? ' title="' + here.length + ' VE' + (here.length === 1 ? '' : 's') + ' checked in"' : '') + '>' + esc(r.room) + '</span> - ' + esc(mode) + '</div>' +
@@ -5003,6 +5047,7 @@
   });
 
   /* Authorize (owner, 2026-12-12): ask the bot to authorize the loaded applicant in ExamTools. */
+  if ($('vp-authorize')) $('vp-authorize').title = 'Posts the loaded applicant to the session chat, for a VE there to authorize in ExamTools';
   if ($('vp-authorize')) $('vp-authorize').addEventListener('click', function () {
     var name = el.applicant.value.trim(), st = el.status;
     if (!name) { say(st, 'Load an applicant first.', 'error'); return; }
@@ -5010,7 +5055,9 @@
     say(st, 'Asking ExamTools to authorize ' + name + '…');
     call('exam.authorize', { applicant: name, bookingId: ws.bookingId || '', date: el.date.value, slot: el.slot.value,
       room: el.examRoom.value, exams: m.exams && m.exams.length ? m.exams : [exam()] }).then(function () {
-      say(st, (DEMO ? 'Demo: ' : '') + 'Sent: the bot authorizes ' + name + ' in ExamTools (or posts it to the ' + el.slot.value + ' chat to do by hand).', 'ok');
+      // The bot cannot authorize in ExamTools itself (examtools_client has no authorize_applicant): it posts
+      // the request to the session's Telegram chat, and a VE there authorizes by hand (checked 2026-12-19).
+      say(st, (DEMO ? 'Demo: ' : '') + 'Sent: the bot posts ' + name + ' to the ' + el.slot.value + ' chat, for a VE there to authorize in ExamTools.', 'ok');
     }).catch(function (err) { say(st, err.message, 'error'); });
   });
 
@@ -5151,6 +5198,9 @@
     var l = work.getAttribute('data-layout');
     return l === 'setup' || (l === 'main' && work.getAttribute('data-screen') === 'ol');
   }
+  /** Setup opens under the ASET list in the Setup layout only. In the Overlord Layout it opens under the
+   *  Applicant Tracker in the pinned right-hand column (owner, 2026-12-19, superseding Setup under ASET). */
+  function asetSuHere() { return !!work && !!$('vp-aset') && work.getAttribute('data-layout') === 'setup'; }
   /** The Setup pane under the ASET list, shown or folded away. */
   function asetSuShow(on) {
     var box = $('vp-aset-su'); if (!box) return;
@@ -5255,16 +5305,17 @@
     var su = $('vp-setup'), box = $('vp-aset-su'), side = $('vp-side');
     if (!su || !box || !side) return;   // the page before 2026-12-17 has no ASET pane
     if (!su || !box || !side) return;
-    if (asetOn()) { if (su.parentNode !== box) box.appendChild(su); asetSuShow(!!asetSu); }
-    else { if (su.parentNode !== side) side.appendChild(su); asetSuShow(false); asetSu = null; }
+    if (asetSuHere()) { if (su.parentNode !== box) box.appendChild(su); asetSuShow(!!asetSu); }
+    else { if (su.parentNode !== side) side.appendChild(su); asetSuShow(false); if (!asetOn()) asetSu = null; }   // asetSu also marks the open line in ASET
   }
   if ($('vp-aset-list')) $('vp-aset-list').addEventListener('dblclick', function (e) {
     var li = e.target.closest('[data-aset]'); if (!li) return;
     var id = li.getAttribute('data-aset'), b = bookings.filter(function (x) { return x.id === id; })[0]; if (!b) return;
     var sel0 = window.getSelection && window.getSelection(); if (sel0) sel0.removeAllRanges();
     // A second double-click closes Setup (on any line while it is open, owner 2026-12-17).
-    if (asetSu) { asetSu = null; asetSuShow(false); asetRender(); return; }
-    asetSu = id; asetPlaceSetup(); asetSuShow(true); suPick(b, true);
+    // In the Overlord Layout, where Setup stays in the right-hand column, it closes Setup there.
+    if (asetSu) { if (!asetSuHere()) { suClose(); return; } asetSu = null; asetSuShow(false); asetRender(); return; }
+    asetSu = id; asetPlaceSetup(); suPick(b, true);
     // …and the applicant goes into the Applicant pane (Review Purposes Only: no timer, not an attempt),
     // unless an exam already started here is not reported yet.
     if (ws.bookingId !== b.id) {
@@ -6905,87 +6956,6 @@
       'Close', true);
   });
 
-  /* ============================================ ADMIN: push next available */
-  // The earliest time an applicant can book moves to now + 1-12 hours, or to
-  // 5:00 AM Central the next morning (DAY), and never past that 5:00 AM.
-  var calState = null;
-  function nextFiveAm(now) {
-    var today = centralDate(now);
-    var five = centralWall(today, 5, 0);
-    if (five.getTime() > now.getTime()) return five;
-    // Tomorrow by the calendar, not +24 hours, so a daylight-saving night is right.
-    var t = new Date(today + 'T12:00:00Z'); t.setUTCDate(t.getUTCDate() + 1);
-    return centralWall(t.toISOString().slice(0, 10), 5, 0);
-  }
-  function pushUntil(choice, now) {
-    now = now || new Date();
-    var cap = nextFiveAm(now);
-    if (choice === 'day') return cap;
-    var t = new Date(now.getTime() + (+choice) * 3600000);
-    return t < cap ? t : cap;
-  }
-  function calUntilText(iso) {
-    return new Date(iso).toLocaleString('en-US', { timeZone: CENTRAL, weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) + ' CT';
-  }
-  function pushChoice() { return (qs('input[name="vp-push"]:checked') || {}).value || '2'; }
-  function pushLabel(c) { return c === 'day' ? 'DAY' : c + ' hour' + (c === '1' ? '' : 's'); }
-  function pushActive() { return !!(calState && calState.until && new Date(calState.until) > new Date()); }
-  function renderCalChip() {
-    var chip = $('vp-cal-chip');
-    chip.hidden = !(me && rank(me.role) >= 2 && pushActive());
-    if (pushActive()) chip.textContent = 'Next available: ' + calUntilText(calState.until);
-  }
-  function loadCalendar() {
-    if (!me || rank(me.role) < 2) return Promise.resolve();
-    return call('calendar.status').then(function (res) {
-      calState = res.state || {};
-      var on = pushActive();
-      $('vp-cal-state').innerHTML = on ? '<span class="vp-state vp-state--paused">Pushed</span>' : '<span class="vp-state vp-state--open">Normal</span>';
-      $('vp-cal-detail').textContent = on
-        ? 'Next available is pushed to ' + calUntilText(calState.until) + ' (' + pushLabel(calState.choice) + ', set by ' + calState.by + '). Times before then cannot be booked.'
-        : 'Applicants can book any open time.';
-      $('vp-cal-resume').hidden = !on;
-      $('vp-cal-log').innerHTML = (res.log || []).length ? res.log.map(function (r) {
-        return '<tr><td class="num">' + esc(localWhen(r.at)) + '</td><td class="call">' + esc(r.by) + '</td><td>' + esc(r.action) + '</td>' +
-          '<td class="num">' + (r.until ? esc(calUntilText(r.until)) : '—') + '</td></tr>';
-      }).join('') : '<tr><td colspan="4"><p class="vp-empty">No pushes yet.</p></td></tr>';
-      renderCalChip(); calPreview();
-    }).catch(function (err) { say($('vp-cal-status'), err.message, 'error'); });
-  }
-  function calPreview() {
-    var c = pushChoice(), u = pushUntil(c), capped = c !== 'day' && u.getTime() < Date.now() + (+c) * 3600000 - 60000;
-    $('vp-cal-until').innerHTML = 'Next available becomes <strong>' + esc(calUntilText(u.toISOString())) + '</strong>' +
-      (capped ? ' <span class="dash-tag">(held to 5:00 AM)</span>' : '') + '.';
-  }
-  qsa('input[name="vp-push"]').forEach(function (r) { r.addEventListener('change', calPreview); });
-  $('vp-cal-form').addEventListener('submit', function (e) {
-    e.preventDefault();
-    var c = pushChoice(), st = $('vp-cal-status');
-    confirmUse('Are You Sure?', '<p>Push Next Available? Applicants cannot book any time before <strong>' + esc(calUntilText(pushUntil(c).toISOString())) + '</strong>.</p>', 'Push Next Available')
-      .then(function (ok) {
-        if (!ok) return;
-        say(st, 'Pushing…');
-        call('calendar.suspend', { choice: c }).then(function (res) {
-          say(st, (DEMO ? 'Demo: ' : '') + 'Next available is now ' + calUntilText(res.until) + '.', 'ok');
-          loadCalendar();
-        }).catch(function (err) { say(st, err.message, 'error'); });
-      });
-  });
-  $('vp-cal-resume').addEventListener('click', function () {
-    var st = $('vp-cal-status');
-    confirmUse('Are You Sure?', '<p>Clear the Next Available push? Every open time can be booked again at once.</p>', 'Clear Push').then(function (ok) {
-      if (!ok) return;
-      call('calendar.resume').then(function () { say(st, (DEMO ? 'Demo: ' : '') + 'Push cleared. Every open time can be booked.', 'ok'); loadCalendar(); })
-        .catch(function (err) { say(st, err.message, 'error'); });
-    });
-  });
-  $('vp-cal-chip').addEventListener('click', function () { selectTab($('tab-calendar')); });
-  setInterval(function () {
-    if (!me || rank(me.role) < 2) return;
-    renderCalChip();
-    if (!$('panel-calendar').hidden) calPreview();
-    if (calState && calState.until && new Date(calState.until) <= new Date() && !calState.expired) { calState.expired = true; loadCalendar(); }
-  }, 30000);
 
   /* ======================================= ADMIN: everything on an applicant */
   function openFull(bookingId, name) {
