@@ -502,7 +502,7 @@
       return res;
     });
   }
-  function call0(action, data) {
+  function call0(action, data, tries) {
     if (DEMO) return Promise.resolve().then(function () {
       var out = demo(action, data || {});
       if (me && (!READ_ONLY[action] || action === 'exam.timer') && action !== 'me' && action !== 'signin') store.set(LS, 'vp-demo-pulse', Date.now() + '.' + Math.random());
@@ -524,14 +524,107 @@
       redirect: 'follow'
     }).then(function (r) { return r.json(); }).then(function (res) {
       if (res && res.serverNow) noteServerTime(res.serverNow, sent, Date.now());
+      if (res && res.test) testBanner();
       if (!res || res.ok === false) {
         var err = new Error((res && res.error) || 'The server did not answer.');
         err.code = res && res.code;
         if (err.code === 'auth') signOut('Your sign-in has expired. Please sign in again.');
+        // The portal was busy and nothing was changed (2026-12-20): ask again by itself, twice at most,
+        // after 1.5 to 3 seconds. Never when part of the action was already saved: the new script says
+        // 'busy-partial', but the live one (Dec 19) says 'busy' for both, so the words decide too.
+        if (err.code === 'busy' && /Nothing was changed/i.test(err.message) && (tries || 0) < 2) {
+          return new Promise(function (ok) { setTimeout(ok, 1500 + Math.random() * 1500); })
+            .then(function () { return call0(action, data, (tries || 0) + 1); });
+        }
         throw err;
       }
       return res;
     });
+  }
+
+  /*
+   * PUSH (2026-12-19). With data-push set to the Cloudflare Worker's wss:// address, the screen keeps one
+   * connection open and the Worker sends it each change, instead of the screen asking the Apps Script
+   * every 2.5 seconds; schedule.list is answered by the Worker too, from one shared answer cut down for
+   * this person by the script's own code. Every change (MOVE, SET, check-in, rooms...) still goes
+   * straight to the script. If the connection drops or the Worker does not answer within 8 seconds, the
+   * screen asks the script as before, and reconnects in the background.
+   */
+  var PUSH = (main.getAttribute('data-push') || '').trim();
+  var push = { ws: null, ready: false, key: '', wait: {}, seq: 0, retry: 0, timer: null };
+  function pushConnect() {
+    if (!PUSH || DEMO || !token || typeof WebSocket === 'undefined') return;
+    var key = token + '|' + (viewAs || '');
+    if (push.ws && push.key === key) return;
+    pushClose();
+    push.key = key;
+    var ws;
+    try { ws = new WebSocket(PUSH); } catch (e) { pushLater(); return; }
+    push.ws = ws;
+    ws.onopen = function () { ws.send(JSON.stringify({ t: 'hello', token: token, viewAs: viewAs || undefined })); };
+    ws.onmessage = function (ev) {
+      var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+      if (m.t === 'hi') {
+        push.ready = true; push.retry = 0; if (m.test) testBanner();
+        // What this screen shows may be older than the Worker's copy: take its version, and refresh
+        // once from it (answered from the Worker's memory), so the next change it sends is not missed.
+        if (m.v) pulseV = m.v;
+        if (me && ((!$('panel-session').hidden) || tkMain() || saOn())) pulseRefresh();
+      }
+      else if (m.t === 'auth') { push.ready = false; push.key = 'refused'; }   // the script decides on its next answer; polling carries on
+      else if (m.t === 'list') { var w = push.wait[m.id]; if (w) { delete push.wait[m.id]; w(m.res); } }
+      else if (m.t === 'pulse') pulseGot(m, true);
+    };
+    ws.onclose = function () {
+      if (push.ws !== ws) return;
+      push.ws = null; push.ready = false; pushFailWaits();
+      if (push.key !== 'refused') pushLater();
+    };
+    ws.onerror = function () { try { ws.close(); } catch (e) {} };
+  }
+  function pushLater() {
+    clearTimeout(push.timer);
+    // Spread at random, so the screens of a session do not all reconnect in the same instant.
+    var ms = [1000, 2000, 5000, 10000, 15000][Math.min(push.retry++, 4)] * (0.75 + Math.random() * 0.5);
+    push.timer = setTimeout(function () { push.key = ''; pushConnect(); }, ms);
+  }
+  function pushClose() {
+    clearTimeout(push.timer);
+    var ws = push.ws;
+    push.ws = null; push.ready = false; push.key = ''; pushFailWaits();
+    if (ws) { try { ws.close(); } catch (e) {} }
+  }
+  function pushFailWaits() { Object.keys(push.wait).forEach(function (id) { var w = push.wait[id]; delete push.wait[id]; w(null); }); }
+  /** schedule.list from the push Worker when connected, else (or if it does not answer) from the script. */
+  function scheduleCall(data) {
+    if (!push.ready || !push.ws) return call('schedule.list', data);
+    var id = ++push.seq, sent = Date.now();
+    return new Promise(function (ok) {
+      push.wait[id] = ok;
+      setTimeout(function () { if (push.wait[id]) { delete push.wait[id]; ok(null); } }, 8000);
+      try { push.ws.send(JSON.stringify({ t: 'get', id: id, from: data.from, to: data.to, rd: data.roomsDate, slot: data.slot })); }
+      catch (e) { delete push.wait[id]; ok(null); }
+    }).then(function (res) {
+      if (!res || res.ok === false) return call('schedule.list', data);
+      if (res.serverNow) noteServerTime(res.serverNow, sent, Date.now());
+      if (res.test) testBanner();
+      return res;
+    });
+  }
+
+  /*
+   * TEST COPY (2026-12-19). A copy of the portal Sheet says test: true in every answer, so nobody
+   * mistakes it for the live portal (and a live Sheet that ever said it would show at once).
+   */
+  function testBanner() {
+    if (document.getElementById('vp-test-banner')) return;
+    var b = document.createElement('div');
+    b.id = 'vp-test-banner';
+    b.className = 'vp-test-banner';
+    b.setAttribute('role', 'note');
+    b.innerHTML = '<strong>TEST COPY.</strong> This portal runs on a copy of the Sheet. Nothing here is real, and no email, text or page-out leaves it.';
+    var app = document.getElementById('vp-app'), at = app && app.parentNode ? app : document.body.firstChild;
+    (at && at.parentNode ? at.parentNode : document.body).insertBefore(b, at && at.parentNode ? at : null);
   }
 
   /* ---------------------------------------------- demo backend (no server) */
@@ -1533,6 +1626,7 @@
   }
   function showSignedIn() {
     try { roleMask(); } catch (e) {}
+    try { pushConnect(); } catch (e) {}
     $('vp-signin').hidden = true;
     $('vp-app').hidden = false;
     $('vp-signout').hidden = DEMO;
@@ -1573,6 +1667,7 @@
     $('vp-call').focus();
   }
   function signOut(msg) {
+    try { pushClose(); } catch (e) {}
     token = null; me = null; viewAs = ''; store.del(SS, 'vp-viewas');
     try { roleMask(); } catch (e) {}
     store.del(SS, 'vp-token'); store.del(LS, 'vp-token');
@@ -2328,9 +2423,11 @@
     copyText(copy).then(function () { say(el.status, 'Saved and copied.', 'ok'); })
       .catch(function () { say(el.status, 'Saved. Copy the result below by hand.', ''); });
   });
+  // Clear Applicant (owner, 2026-12-19; was "New Applicant"). Set here too, so the page from before the rename reads the same.
+  $('dash-new').textContent = 'Clear Applicant';
   $('dash-new').addEventListener('click', function () {
     if (ws.recId && !ws.reported && examStarted()) {
-      ask('Start a new applicant?', '<p>This applicant has not been reported yet. Their row stays on the Team Lead\'s board as in progress.</p>', 'New Applicant')
+      ask('Clear this applicant?', '<p>This applicant has not been reported yet. Their row stays on the Team Lead\'s board as in progress.</p>', 'Clear Applicant')
         .then(function (ok) { if (ok) newApplicant(); });
       return;
     }
@@ -2348,6 +2445,10 @@
     renderMeta(); loadObs();
     ws.sw = { acc: 0, since: null }; ws.timeTyped = false;
     el.applicant.value = ''; el.score.value = '';
+    // Nothing of the cleared applicant stays (owner, 2026-12-19): the exam goes back to KT, and the
+    // "Loaded for review: not started" note beside the stopwatch goes with them (syncExam redraws it).
+    qsa('input[name="dash-exam"]').forEach(function (r) { r.checked = r.value === 'KT'; });
+    syncExam();
     saveWs(); swRender(); say(el.status, ''); say(el.sync, 'Reports to the Team Lead');
     followClock(true);
     el.applicant.focus();
@@ -2614,13 +2715,15 @@
     return f.indexOf('READ') >= 0 ? 'read' : f.indexOf('TIME') >= 0 ? 'time' : 'standard';
   }
   function applyLayout() {
-    var l = layoutFor();
+    var asetWas = asetOn();
+    var l = layoutFor();   // also sets data-screen: the Overlord Layout is the Main Room layout plus ASET
     $('panel-session').setAttribute('data-layout', l);   // My Room is outside the workspace; the Setup layout shrinks it
-    if (work.getAttribute('data-layout') === l) return;
-    var wasSetup = work.getAttribute('data-layout') === 'setup';
-    work.setAttribute('data-layout', l);
+    var same = work.getAttribute('data-layout') === l;
+    if (!same) work.setAttribute('data-layout', l);
+    var asetNow = asetOn();
+    if (same && asetNow === asetWas) return;
     asetPlaceSetup();
-    if ((l === 'setup') !== wasSetup && me) { try { loadSchedule(); } catch (e) {} }   // ASET reaches into tomorrow
+    if (asetNow !== asetWas && me) { try { loadSchedule(); } catch (e) {} }   // ASET reaches into tomorrow
     arrange(); jumpPending = true; renderSchedule(); renderInfo(); suShow();
   }
   $('vp-layout').addEventListener('change', function () { ws.layout = $('vp-layout').value; saveWs(); applyLayout(); });
@@ -2877,17 +2980,18 @@
     tries = +tries || 0;   // a click handler may pass an event here
     var sync = $('vp-sched-sync');
     var range = weekOpen ? weekOf(el.date.value) : [el.date.value, el.date.value];
-    // The Setup layout's ASET list runs one day into the future (owner, 2026-12-17).
-    if (!weekOpen && work && work.getAttribute('data-layout') === 'setup') range = [el.date.value, addDays(el.date.value, 1)];
+    // The ASET list (Setup layout, Overlord Layout) runs one day into the future (owner, 2026-12-17).
+    if (!weekOpen && asetOn()) range = [el.date.value, addDays(el.date.value, 1)];
     $('vp-sched-range').textContent = weekOpen
       ? 'Week of ' + dayLabel(range[0]) + ' – ' + dayLabel(range[1]) + '. Scroll through every session.'
       : dayLabel(el.date.value, true) + '. Scroll through every session today.';
     var asked = Date.now();
-    return call('schedule.list', { from: range[0], to: range[1], slot: el.slot.value, roomsDate: el.date.value, canWait: 1, tries: tries }).then(function (res) {
+    return scheduleCall({ from: range[0], to: range[1], slot: el.slot.value, roomsDate: el.date.value, canWait: 1, tries: tries }).then(function (res) {
       // The server builds one answer per change for every screen (2026-12-19). While another screen's
-      // request is building it, this one is told busy: ask again in a moment (after 5 tries it builds it).
+      // request is building it, this one is told busy: ask again in 1.2 to 2.4 seconds. The server builds
+      // a screen its own copy only after 15 tries (the first version, 0.7 s and 5 tries, sent too many).
       if (res && res.busy) {
-        return new Promise(function (ok) { setTimeout(ok, 700 + Math.floor(Math.random() * 900)); }).then(function () { return loadSchedule(tries + 1); });
+        return new Promise(function (ok) { setTimeout(ok, 1200 + Math.floor(Math.random() * 1200)); }).then(function () { return loadSchedule(tries + 1); });
       }
       // A refresh that left before someone changed a room brings old rooms back; keep the change
       // (owner, 2026-12-12: rooms "kept changing back" while practicing).
@@ -2904,6 +3008,10 @@
       if (res.stops) veStops = res.stops;
       applyStop(res.stopped || null);
       syncLoaded();
+      // What Setup showed before this refresh: the check below compares against it (2026-12-19). It used to
+      // compare the booking with itself after the line here had already replaced it, so it never saw a change,
+      // and every refresh rewrote the Setup status line, wiping "Moved …" and error messages within a second.
+      var suPrevSig = suOpen ? suSig(suOpen) : '';
       if (suOpen) { var so = bookings.filter(function (x) { return x.id === suOpen.id; })[0]; if (so) { suOpen = so; if (typeof suLockRender === 'function') suLockRender(so); } }
       if (res.rooms && !stale) { rooms = res.rooms; roomsFor = el.date.value + '|' + el.slot.value; try { fxCheck(); } catch (e) {} }
       // A Team Lead or Admin may enter the SQ after the VE loaded the applicant.
@@ -2919,10 +3027,10 @@
       if (suOpen) {
         var nb = bookings.filter(function (b) { return b.id === suOpen.id; })[0];
         if (nb) {
-          var newer = (nb.setup || []).length !== (suOpen.setup || []).length;
+          var newer = suSig(nb) !== suPrevSig;
           suOpen = nb;
-          if (newer && !suDirty) suFill(nb);   // someone else SET it; keep what this Team Lead is typing
-          suHistory(nb); suWas();
+          if (newer) { if (!suDirty) suFill(nb); else suHistory(nb); }   // someone else SET it; keep what this Team Lead is typing
+          suWas();
         }
       }
       suShow();
@@ -3075,10 +3183,17 @@
     if (!$('vp-sched-list').querySelector('.is-current-session')) return;
     jumpToCurrent();
   });
-  $('vp-sched-week').addEventListener('click', function (e) {
-    weekOpen = !weekOpen;
-    setToggle(e.currentTarget, weekOpen);
-    e.currentTarget.textContent = weekOpen ? 'Lock to today' : 'Unlock week';
+  // Day View / Week View (owner, 2026-12-19; were "Lock to today" / "Unlock week"): the button names the
+  // view it switches to. Set here too, so the page from before the rename reads the same.
+  function weekLabel() {
+    var b = $('vp-sched-week'); if (!b) return;
+    b.textContent = weekOpen ? 'Day View' : 'Week View';
+    b.removeAttribute('aria-pressed');
+    b.title = weekOpen ? 'Show today\'s sessions only' : 'Show every session this week';
+  }
+  weekLabel();
+  $('vp-sched-week').addEventListener('click', function () {
+    weekOpen = !weekOpen; weekLabel();
     jumpPending = true; loadSchedule();
   });
   function loadBooking(b, examCode, opts) {
@@ -3357,20 +3472,32 @@
     suDirty = false;
     suHistory(b);
   }
+  /** A Setup history's shape: how many entries, and who made the last one and how. Not the time: this
+   *  screen's own MOVE shows at once with this computer's clock and comes back with the server's. */
+  function suSig(b) {
+    var l = (b && b.setup) || [], x = l[l.length - 1];
+    return l.length + (x ? '|' + x.by + '|' + (x.how || '') : '');
+  }
   function suHistory(b) {
     var list = (b.setup || []).slice().reverse();
     $('vp-su-hist').hidden = !list.length;
     $('vp-su-hist-list').innerHTML = list.map(function (x) {
-      return '<li><strong>' + esc(x.byName || x.by) + ' ' + esc(x.by) + '</strong> ' + esc(dayLabel(x.at.slice(0, 10))) + ' ' + esc(centralClock(x.at)) + ' CT' +
+      return '<li><strong>' + esc(x.byName || x.by) + ' ' + esc(x.by) + '</strong> ' + esc(dayLabel(centralDate(new Date(x.at)))) + ' ' + esc(centralClock(x.at)) + ' CT' +
         '<span class="vp-sub">' + esc(suName(x.data)) + ' · ' + suChips(x) + '</span></li>';
     }).join('');
     var last = list[0];
-    say($('vp-su-status'), last ? 'Last SET by ' + (last.byName || last.by) + ' ' + last.by + ', ' + centralClock(last.at) + ' CT' : 'Not SET yet', last ? 'ok' : '');
+    var verb = last && last.how === 'move' ? 'Last MOVE by ' : last && last.how === 'evict' ? 'EVICTED by ' : 'Last SET by ';
+    say($('vp-su-status'), last ? verb + (last.byName || last.by) + ' ' + last.by + ', ' + centralClock(last.at) + ' CT' : 'Not SET yet', last ? 'ok' : '');
   }
   function suPick(b, quiet) {
     suOpen = b; ws.suId = b.id; ws.suAt = new Date().toISOString(); saveWs();
+    // With ASET on (Setup layout, Overlord Layout), Setup always opens right under the ASET list, whatever
+    // opened it: the Tracker, Session Applicants or ASET itself (owner, 2026-12-19). Before, only an ASET
+    // double-click showed it there; anything else filled a Setup pane that stayed folded away.
+    if (asetOn()) { asetSu = b.id; asetPlaceSetup(); asetSuShow(true); }
     $('vp-su-empty').hidden = true; $('vp-su-form').hidden = false;
     suFill(b); suWas(); renderSchedule();
+    if (asetOn()) asetScrollTo(b.id);
     if (!quiet) {
       $('vp-setup').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       logEvent('setup', 'Opened Setup', b.name + ' · ' + sessionLabel(b.session) + ' ' + centralClock(b.start));
@@ -3378,7 +3505,7 @@
   }
   function suClose() {
     suOpen = null; ws.suId = null; saveWs();
-    if (asetSu) { asetSu = null; $('vp-aset-su').hidden = true; try { asetRender(); } catch (e) {} }   // Setup layout: Close also folds it away
+    if (asetSu) { asetSu = null; asetSuShow(false); try { asetRender(); } catch (e) {} }   // with ASET on, Close also folds it away
     $('vp-su-empty').hidden = false; $('vp-su-form').hidden = true; renderSchedule();
   }
 
@@ -3780,7 +3907,11 @@
    * size again (unless One row is on).
    */
   var tlStuck = false, tlFullH = 0;
-  function tlSticky() { return ws.layout === 'tl'; }
+  // Team Lead Layout, and the Overlord Layout (owner, 2026-12-19). Not on a phone (2026-12-19): pinned under
+  // the two-row Room Status Bar it covered a third of a 390 px screen, and nearly half at 320 px.
+  var tlPhone = window.matchMedia ? window.matchMedia('(max-width: 40rem)') : { matches: false };
+  function tlSticky() { return (ws.layout === 'tl' || ws.layout === 'ol') && !tlPhone.matches; }
+  if (tlPhone.addEventListener) tlPhone.addEventListener('change', function () { try { tlApply(); stickRooms(); } catch (e) {} });
   function tlRowsFit(pane, grid) {
     // One row: open rooms only; + Row adds rows, closed rooms after the open ones (owner, 2026-12-17).
     var rowOn = pane.classList.contains('is-row'), want = Math.max(1, ws.tlRows || 1);
@@ -3903,7 +4034,8 @@
         '</button>' +
         (r.notReady && on && lead ? '<button type="button" class="vp-room__more vp-room__unready" data-room-nrclear="' + r.room + '" title="Clear NOT READY for ' + r.room + '" aria-label="Clear NOT READY for ' + r.room + '">✕</button>' : '') +
         (roomReady(r, people) && lead ? '<button type="button" class="vp-room__more vp-room__unready" data-room-unready="' + r.room + '" title="Turn READY off for ' + r.room + '" aria-label="Turn READY off for ' + r.room + '">✕</button>' : '') +
-        (can('room.help') ? '<button type="button" class="vp-room__more" data-room-menu="' + r.room + '" aria-label="' + r.room + (lead ? ' task and HELP' : ' HELP') + '" aria-haspopup="menu">▾</button>' : '') +
+        ((r.room === 'WR' ? lead || can('evict') : can('room.help')) ? '<button type="button" class="vp-room__more" data-room-menu="' + r.room + '" aria-label="' +
+          (r.room === 'WR' ? 'WR: Available, Close, EVICT' : r.room + (lead ? ' task and HELP' : ' HELP')) + '" aria-haspopup="menu">▾</button>' : '') +
         '</div>';
     }).join('');
     // Names get two lines; a room whose names still do not fit gets a third.
@@ -4083,6 +4215,7 @@
   });
   function roomMenu(btn) {
     var room = btn.getAttribute('data-room-menu'), r = rooms.filter(function (x) { return x.room === room; })[0], m = $('vp-rooms-menu');
+    if (room === 'WR') { wrMenu(btn, r, m); return; }
     // Admin (2026-12-15): every status of Room 0, and the status of any other room that is already open.
     var boss = roomBoss(), adm = !boss && can('rooms.status') && (room === 'R0' || !!r.on);
     var admin = boss || adm, people = canMoveHere() ? roomOccupants()[room] || [] : [];   // whoever may MOVE takes someone out
@@ -4108,8 +4241,39 @@
     m.hidden = false;
     var first = m.querySelector('button:not([disabled])'); if (first) first.focus();
   }
+  /*
+   * The Waiting Room's menu (owner, 2026-12-19): Available, Close, and EVICT for each applicant waiting.
+   * Room tasks, HELP NEEDED and "Take out" belong to the other rooms. Opening and closing WR is a Super
+   * Admin or Overlord's (the server's rule); EVICT is Admin and up, after the usual confirmation.
+   */
+  function wrMenu(btn, r, m) {
+    var boss = roomBoss(), on = !!(r && r.on), ev = can('evict') ? roomOccupants().WR || [] : [];
+    var item = function (val, label, chk) {
+      return '<button type="button" role="menuitemradio" aria-checked="' + chk + '" data-room-wr="' + val + '"' +
+        (boss ? '' : ' disabled title="Only a Super Admin or Overlord ' + (val === 'on' ? 'opens' : 'closes') + ' the waiting room"') + '>' + (chk ? '✓ ' : '') + label + '</button>';
+    };
+    m.innerHTML = '<p class="vp-rooms-menu__h">WR</p>' + item('on', 'Available', on) + item('off', 'Close', !on) +
+      ev.map(function (b) {
+        var s = suLatest(b), nm = (s && suName(s.data)) || b.name;
+        return '<button type="button" role="menuitem" class="vp-menu-evict" data-room-evict="' + esc(b.id) + '">EVICT ' + esc(nm) + '</button>';
+      }).join('');
+    m.setAttribute('data-for', 'WR');
+    var rect = btn.getBoundingClientRect();
+    m.style.left = Math.max(window.scrollX + 4, Math.min(rect.left + window.scrollX, window.scrollX + document.documentElement.clientWidth - 230)) + 'px';
+    m.style.top = (rect.bottom + window.scrollY + 4) + 'px';
+    m.hidden = false;
+    var first = m.querySelector('button:not([disabled])'); if (first) first.focus();
+  }
   if ($('vp-rooms-menu')) $('vp-rooms-menu').addEventListener('click', function (e) {
     var m = $('vp-rooms-menu'), room = m.getAttribute('data-for');
+    var wr = e.target.closest('[data-room-wr]');
+    if (wr && !wr.disabled) { roomSet('WR', { on: wr.getAttribute('data-room-wr') === 'on' }); m.hidden = true; return; }
+    var evb = e.target.closest('[data-room-evict]');
+    if (evb) {
+      var eb = bookings.filter(function (x) { return x.id === evb.getAttribute('data-room-evict'); })[0]; m.hidden = true;
+      if (eb) evictAsk(eb, $('vp-checkin-status'));
+      return;
+    }
     var t = e.target.closest('[data-room-task]');
     if (t && !t.disabled) {
       var task = t.getAttribute('data-room-task');
@@ -4524,12 +4688,39 @@
       });
       return;
     }
+    /*
+     * Instant (owner, 2026-12-19: "it should be basically instant"). The move shows on every pane of this
+     * screen at once, as the server will store it (same rules as moveApplicant_), and the server confirms
+     * behind it; refreshes keep this screen's rooms until it answers (roomsSend). Refused: the applicant
+     * goes back where they were and the reason shows. The full refresh afterwards runs quietly: before,
+     * a slow or busy refresh after a MOVE that had saved replaced "Moved" with an error, so it looked failed.
+     */
+    var undo = { where: b.where, setup: b.setup, ready: null }, at = new Date().toISOString();
+    var dm = Object.assign({}, su ? su.data : {});
+    if (room) dm.aroom = room; else delete dm.aroom;
+    if (mode) dm.aphase = mode; else if (room === 'WR') dm.aphase = 'Waiting'; else delete dm.aphase;
+    if (dm.aphase === 'Testing') { if (!dm.astatus || dm.astatus === 'Scheduled') dm.astatus = 'Testing'; } else if (dm.astatus === 'Testing') dm.astatus = 'Scheduled';
+    b.setup = (b.setup || []).concat([{ data: dm, by: me.call, byName: me.name, at: at, lock: su ? su.lock : null, how: 'move' }]);
+    b.where = { room: mode === 'Departed' ? '' : room || '', at: at };
+    var into = room && mode !== 'Departed' ? rooms.filter(function (x) { return x.room === room; })[0] : null;
+    if (into && into.ready) { undo.ready = { r: into, ready: into.ready, readyBy: into.readyBy }; into.ready = ''; into.readyBy = ''; }   // moving someone in ends READY
+    var where = (mode === 'Departed' ? 'Departed' : room || 'no room') + (mode && mode !== 'Departed' ? ' · ' + mode : '');
+    // Setup and the Room Status Bar first, so the screen answers the tap at once; the longer lists (Session
+    // Applicants, the Tracker, My Room) redraw a moment later, after the browser has shown the first part.
+    var paint = function () {
+      try { renderRooms(); } catch (e) {}
+      if (suOpen && suOpen.id === b.id) { suFill(b); suWas(); }
+      setTimeout(function () { try { renderSchedule(); tkRender(); renderMyRoom(); } catch (e) {} }, 0);
+    };
+    paint(); say(st, 'Moved ' + nm + ' to ' + where + '.', 'ok');
     roomsSend('applicant.move', { bookingId: b.id, date: b.date, slot: b.session, applicant: nm, room: room, aphase: mode }).then(function (res) {
       if (res.rooms) { rooms = res.rooms; renderRooms(); }
-      say(st, 'Moved ' + nm + ' to ' + (mode === 'Departed' ? 'Departed' : room || 'no room') + (mode && mode !== 'Departed' ? ' · ' + mode : '') + '.', 'ok');
-      return loadSchedule();
-    }).then(function () { var nb = bookings.filter(function (x) { return x.id === b.id; })[0]; if (nb) { suOpen = nb; suFill(nb); suWas(); } })
-      .catch(function (err) { say(st, err.message, 'error'); });
+      loadSchedule().catch(function () {});   // the next refresh brings it anyway
+    }).catch(function (err) {
+      b.where = undo.where; b.setup = undo.setup;
+      if (undo.ready) { undo.ready.r.ready = undo.ready.ready; undo.ready.r.readyBy = undo.ready.readyBy; }
+      paint(); say(st, nm + ' was not moved: ' + err.message, 'error');
+    });
   });
   /** What each correction changed, by whom and why: the ✎ hover text (owner, 2026-12-15). */
   function corrText(t) {
@@ -4538,7 +4729,7 @@
     return l.map(function (c, i) {
       return (l.length > 1 ? (i + 1) + ') ' : '') + 'Was ' + (c.oldElapsed === '' || c.oldElapsed == null ? '—' : fmtDur(+c.oldElapsed)) + ' ' + (c.oldScore === '' || c.oldScore == null ? '—' : c.oldScore) +
         ' → now ' + (c.newElapsed === '' || c.newElapsed == null ? '—' : fmtDur(+c.newElapsed)) + ' ' + (c.newScore === '' || c.newScore == null ? '—' : c.newScore) +
-        ', by ' + c.by + (c.role ? ' (' + c.role + ')' : '') + ' ' + dayLabel(String(c.at).slice(0, 10)) + ' ' + centralClock(c.at) + ' CT. Reason: ' + c.reason;
+        ', by ' + c.by + (c.role ? ' (' + c.role + ')' : '') + ' ' + dayLabel(centralDate(new Date(c.at))) + ' ' + centralClock(c.at) + ' CT. Reason: ' + c.reason;
     }).join('\n');
   }
   // Tapping ✎ (no hover on a phone) shows the same text.
@@ -4654,17 +4845,22 @@
         pulseLoading = false;
         if (pulseAgain) { pulseAgain = false; pulseRefresh(); }
       });
-    }, Math.floor(Math.random() * 700));
+    }, push.ready ? 0 : Math.floor(Math.random() * 700));   // the push Worker answers from memory: no need to wait
+  }
+  function pulseGot(res, fromPush) {
+    if (!me || document.visibilityState === 'hidden') return;
+    (res.fx || []).forEach(function (f) { try { fxPlay(f); } catch (e) {} });
+    // From the Worker with no version yet (it had not asked the script when this screen connected):
+    // the Worker sends only when something changed, so refresh.
+    var changed = pulseV === null ? !!fromPush : res.v !== pulseV;
+    pulseV = res.v;
+    if (changed && ((!$('panel-session').hidden) || tkMain() || saOn())) pulseRefresh();
   }
   function pulse() {
-    if (!me || pulseBusy || document.visibilityState === 'hidden') return;
+    // Connected to the push Worker (2026-12-19): it sends each change, so this screen does not ask.
+    if (!me || pulseBusy || document.visibilityState === 'hidden' || push.ready) return;
     pulseBusy = true;
-    call('pulse', { date: el.date.value, slot: el.slot.value }).then(function (res) {
-      (res.fx || []).forEach(function (f) { try { fxPlay(f); } catch (e) {} });
-      var changed = pulseV !== null && res.v !== pulseV;
-      pulseV = res.v;
-      if (changed && ((!$('panel-session').hidden) || tkMain() || saOn())) pulseRefresh();
-    }).catch(function () {}).then(function () { pulseBusy = false; });
+    call('pulse', { date: el.date.value, slot: el.slot.value }).then(pulseGot).catch(function () {}).then(function () { pulseBusy = false; });
   }
   setInterval(pulse, 2500);
   /* Food, HRP, GigaParts and PARC: a pane at the very bottom, and a new-tab link (most of these sites
@@ -4682,9 +4878,10 @@
   if ($('vp-sitepane-close')) $('vp-sitepane-close').addEventListener('click', function () { $('vp-sitepane').hidden = true; $('vp-sitepane-frame').src = 'about:blank'; });
 
   /* ---- EVICT (owner, 2026-12-15): Admin and up, after a confirmation. ---- */
-  if ($('vp-su-evict')) $('vp-su-evict').addEventListener('click', function () {
-    var b = suOpen; if (!b) return;
-    var su = suLatest(b), nm = (su && suName(su.data)) || b.name, st = $('vp-su-status');
+  if ($('vp-su-evict')) $('vp-su-evict').addEventListener('click', function () { if (suOpen) evictAsk(suOpen, $('vp-su-status')); });
+  /** EVICT one applicant after the confirmation; st is where the result is said. */
+  function evictAsk(b, st) {
+    var su = suLatest(b), nm = (su && suName(su.data)) || b.name;
     ask('EVICT ' + nm + '?', '<p><strong>' + esc(nm) + '</strong> is taken out of every active screen: their room and Mode are cleared, any VE who has them loaded is unloaded, ' +
       'and a running exam is stopped and closed (kept on record as Reset). They must be loaded again to continue.</p>' +
       '<p>Nothing is erased: finished exams, history, notes and corrections stay.</p>', 'EVICT').then(function (ok) {
@@ -4697,7 +4894,7 @@
         });
       }).catch(function (err) { say(st, err.message, 'error'); });
     });
-  });
+  }
   /** Finished for the active dashboard: an exam done, or the session closed by a disposition. */
   function finished(b) {
     if (b.status === 'Done' || b.status === 'Closed') return true;
@@ -4947,7 +5144,27 @@
    * applicant has an alarm going in the Applicant Tracker flashes too.
    */
   var asetAlarm = {}, asetSu = null;
-  function asetOn() { return !!(work && work.getAttribute('data-layout') === 'setup'); }
+  // ASET shows in the Setup layout (down the right) and in the Overlord Layout, down the left (owner,
+  // 2026-12-19). The Overlord Layout is the Main Room layout with data-screen "ol".
+  function asetOn() {
+    if (!work || !$('vp-aset')) return false;   // the page before 2026-12-17 has no ASET pane
+    var l = work.getAttribute('data-layout');
+    return l === 'setup' || (l === 'main' && work.getAttribute('data-screen') === 'ol');
+  }
+  /** The Setup pane under the ASET list, shown or folded away. */
+  function asetSuShow(on) {
+    var box = $('vp-aset-su'); if (!box) return;
+    box.hidden = !on; $('vp-aset').classList.toggle('has-su', !!on);
+  }
+  /** Keeps the chosen applicant's line in view above the Setup pane. */
+  function asetScrollTo(id) {
+    var list = $('vp-aset-list'); if (!list || !id) return;
+    var li = [].filter.call(list.querySelectorAll('[data-aset]'), function (x) { return x.getAttribute('data-aset') === id; })[0]; if (!li) return;
+    // The day heading stays pinned at the top of the list: the line goes just under it, not behind it.
+    var day = list.querySelector('.vp-aset__day'), dh = day ? day.offsetHeight : 0;
+    var r = li.getBoundingClientRect(), lr = list.getBoundingClientRect();
+    if (r.top < lr.top + dh || r.bottom > lr.bottom) list.scrollTop += r.top - lr.top - dh - 6;
+  }
   function asetRoomOf(b) {
     if (finished(b)) return '';
     var su = suLatest(b), d = su ? su.data : {};
@@ -5038,16 +5255,16 @@
     var su = $('vp-setup'), box = $('vp-aset-su'), side = $('vp-side');
     if (!su || !box || !side) return;   // the page before 2026-12-17 has no ASET pane
     if (!su || !box || !side) return;
-    if (asetOn()) { if (su.parentNode !== box) box.appendChild(su); box.hidden = !asetSu; }
-    else { if (su.parentNode !== side) side.appendChild(su); box.hidden = true; asetSu = null; }
+    if (asetOn()) { if (su.parentNode !== box) box.appendChild(su); asetSuShow(!!asetSu); }
+    else { if (su.parentNode !== side) side.appendChild(su); asetSuShow(false); asetSu = null; }
   }
   if ($('vp-aset-list')) $('vp-aset-list').addEventListener('dblclick', function (e) {
     var li = e.target.closest('[data-aset]'); if (!li) return;
     var id = li.getAttribute('data-aset'), b = bookings.filter(function (x) { return x.id === id; })[0]; if (!b) return;
     var sel0 = window.getSelection && window.getSelection(); if (sel0) sel0.removeAllRanges();
     // A second double-click closes Setup (on any line while it is open, owner 2026-12-17).
-    if (asetSu) { asetSu = null; $('vp-aset-su').hidden = true; asetRender(); return; }
-    asetSu = id; asetPlaceSetup(); $('vp-aset-su').hidden = false; suPick(b, true);
+    if (asetSu) { asetSu = null; asetSuShow(false); asetRender(); return; }
+    asetSu = id; asetPlaceSetup(); asetSuShow(true); suPick(b, true);
     // …and the applicant goes into the Applicant pane (Review Purposes Only: no timer, not an attempt),
     // unless an exam already started here is not reported yet.
     if (ws.bookingId !== b.id) {

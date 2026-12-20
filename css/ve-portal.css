@@ -1342,3 +1342,78 @@ html.vp-scroll-hold { overflow: hidden; }
 /* Team Lead pane, One row: closed rooms are left out so the open ones fit; + Row brings them back. */
 .vp-tl.is-row1 .vp-tl__box.is-closed { display: none; }
 .dash .vp-tl__more { margin-left: 0 !important; }
+/* TEST COPY banner (2026-12-19): shown when the backend is a copy of the portal Sheet. */
+.vp-test-banner { background: #FFE08A; color: #3B2A00; border: 2px solid #8A6500; border-radius: 8px; padding: .6rem .9rem; margin: 0 0 1rem; font-size: 1rem; line-height: 1.4; }
+.vp-test-banner strong { font-weight: 800; letter-spacing: .02em; }
+
+/* ======================= Overlord Layout (owner, 2026-12-19) =======================
+   The Main Room layout with the ASET pane down the left. Choosing an applicant (in ASET, the Tracker or
+   Session Applicants) opens Setup right under the ASET list, and the two stay pinned together under the
+   Room Status Bar and the Team Lead pane while the middle scrolls; the Tracker column pins on the right. */
+.vp-work[data-layout="main"][data-screen="ol"] > .vp-aset { display: flex; }
+.vp-work[data-layout="main"][data-screen="ol"].has-setup {
+  grid-template-columns: minmax(18rem, 22rem) minmax(0, 1fr) minmax(21rem, 25rem);
+  grid-template-areas: "as s2 su" "as s1 su" "as s3 su" "as s4 su" "as et su"; }
+.vp-work[data-layout="main"][data-screen="ol"]:not(.has-setup) {
+  grid-template-columns: minmax(18rem, 22rem) minmax(20rem, 25rem) minmax(0, 1fr);
+  grid-template-areas: "as s1 s2" "as s3 s4" "as et et"; }
+@media (min-width: 90rem) {   /* 1440 px and wider: Applicant and Exam Details side by side again */
+  .vp-work[data-layout="main"][data-screen="ol"].has-setup {
+    grid-template-columns: minmax(19rem, 23rem) minmax(16rem, 1fr) minmax(0, 1.25fr) minmax(22rem, 26rem);
+    grid-template-areas: "as s2 s2 su" "as s1 s3 su" "as s4 s4 su" "as et et su"; }
+}
+@media (min-width: 110rem) {
+  .vp-work[data-layout="main"][data-screen="ol"].has-setup {
+    grid-template-columns: minmax(21rem, 27rem) minmax(18rem, 1fr) minmax(0, 1.3fr) minmax(24rem, 34rem); }
+}
+@media (min-width: 64.01rem) {
+  .vp-work[data-layout="main"][data-screen="ol"] > .vp-aset {
+    position: sticky; top: calc(var(--vp-stick-h, 0px) + var(--vp-tl-sticky-h, 0px) + 8px); z-index: 5;
+    height: calc(100vh - var(--vp-stick-h, 0px) - var(--vp-tl-sticky-h, 0px) - 16px); min-height: 22rem; }
+}
+@media (max-width: 64rem) {
+  .vp-work[data-layout="main"][data-screen="ol"].has-setup,
+  .vp-work[data-layout="main"][data-screen="ol"]:not(.has-setup) {
+    grid-template-columns: minmax(0, 1fr); grid-template-areas: "s1" "as" "s2" "su" "s3" "s4" "et"; }
+  .vp-work[data-layout="main"][data-screen="ol"] > .vp-aset { height: auto; min-height: 0; overflow: visible; }
+}
+/* Setup under the ASET list (Setup layout and Overlord Layout): with an applicant chosen, the list keeps
+   about a third of the pane (at least enough to see the chosen line) and Setup takes the rest, scrolling
+   on its own. Before, Setup was held to 60% under a list that never gave way, so it showed cut short. */
+.vp-aset.has-su .vp-aset__list { flex: 0 0 auto; height: 32%; min-height: 7rem; }
+.vp-aset.has-su .vp-aset__su { flex: 1 1 0; max-height: none; min-height: 12rem; }
+/* The Waiting Room menu's EVICT lines. */
+.vp-rooms-menu .vp-menu-evict { color: var(--parc-red, #B30000); font-weight: 800; }
+/* Setup in a narrow column (under ASET, on a phone): sized by its own width, not the window's, so Room,
+   Mode and Issues never squeeze to "Sel". */
+.vp-su { container-type: inline-size; container-name: vpsu; }
+@container vpsu (max-width: 26rem) {
+  .vp-su__grid--status { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .vp-su__grid--status > .vp-su__trouble { grid-column: 1 / -1; }
+  .vp-su__grid--name { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+}
+
+/* ============================ Phones (2026-12-19) ============================
+   READY, NOT READY and HELP were held to one line at 7.5rem each: wider than a phone, so READY hung off
+   the left edge. They share the line and wrap when they must. */
+@media (max-width: 40rem) {
+  .vp-readypair { flex-wrap: wrap; justify-content: flex-start; }
+  .dash .vp-readypair .btn { min-width: 0; flex: 1 1 5.5rem; }
+  /* ASET line: the status shortens before it is cut off. */
+  .vp-aset__s { flex: 0 1 auto; min-width: 2.5rem; overflow: hidden; text-overflow: ellipsis; }
+  /* A room's menu is taller than a phone held sideways: it scrolls instead of running off the screen. */
+  .vp-rooms-menu { max-height: 65vh; overflow-y: auto; overscroll-behavior: contain; }
+  /* The ▾ on each room was 22 px wide: under the 24 px a finger needs (WCAG 2.5.8). */
+  .dash .vp-room__more { width: 1.75rem; }
+}
+/* One column up to 64rem for the Setup layout as well: its four-column grid came after the general
+   one-column rule in this file, so a phone got four columns. ASET grows with its content there: the list
+   scrolls on its own (a short box), and Setup under it takes its full height in the page, not a second
+   small scroll box inside the pane. */
+@media (max-width: 64rem) {
+  .vp-work[data-layout="setup"] { grid-template-columns: minmax(0, 1fr); grid-template-areas: "cur" "as" "s1" "s2" "s3" "su" "et"; }
+  .vp-work[data-layout="setup"] > .vp-aset { height: auto; min-height: 0; overflow: visible; }
+  .vp-work > .vp-aset .vp-aset__list { flex: none; max-height: 20rem; }
+  .vp-work > .vp-aset.has-su .vp-aset__list { height: auto; max-height: 13rem; min-height: 7rem; }
+  .vp-work > .vp-aset .vp-aset__su { flex: none; max-height: none; min-height: 0; overflow: visible; }
+}

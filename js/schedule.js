@@ -269,7 +269,11 @@
       };
       if (!m || !dd || !yy) { flag(!m ? mSel : !dd ? dSel : ySel, 'Select a month, day and year.'); return; }
       var age = ageFrom(yy, m, dd);
-      if (age < 0 || age > 120) { flag(ySel, 'The date entered is not valid.'); return; }
+      /* A date in the future or within the past year is an exam date entered by mistake, not a
+         date of birth (2026-12-19: a visitor entered tomorrow's date and saw only "not valid";
+         a date earlier this year gave age 0 and opened the youth schedule without a word). */
+      if (age < 1) { flag(mSel, 'Enter your date of birth, not an exam date. Available exam times are shown after you select Show Available Times.'); return; }
+      if (age > 120) { flag(ySel, 'The date entered is not valid.'); return; }
       err.textContent = '';
       var aud = age <= YOUTH_MAX_AGE ? 'youth' : 'general';
       saveAudience(aud);            // the date itself goes no further

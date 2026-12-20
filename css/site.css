@@ -990,6 +990,9 @@ a.dropbtn--team:focus-visible {
 }
 .age-gate h2 { margin-top: 0; font-size: var(--step-1); }
 .age-gate__fields { display: flex; flex-wrap: wrap; gap: var(--sp-3); border: 0; padding: 0; margin: 0 0 var(--sp-3); }
+/* Shown, not hidden: with only Month, Day and Year visible, visitors took the fields for an exam
+   date picker and entered the date they wanted to test (2026-12-19). */
+.age-gate__legend { float: left; width: 100%; padding: 0; margin: 0; font-weight: 700; color: var(--ink); }
 .age-gate__field { display: flex; flex-direction: column; gap: var(--sp-1); flex: 1 1 7rem; }
 .age-gate__field label { font-size: var(--step--1); font-weight: 600; color: var(--ink-2); }
 .age-gate__field select {
