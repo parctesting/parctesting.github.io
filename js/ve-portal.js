@@ -435,7 +435,7 @@
       case 've.stop':         return [r.on ? 'Stopped a VE\'s portal' : 'Restarted a VE\'s portal', r.call];
       case 'sq.set':          return ['Set SQ', sq(r.sq)];
       case 'session.checkin': return ['Checked in', [r.date, r.slot, r.room, r.func].filter(Boolean).join(' · ')];
-      case 'session.addve':   return ['Added VE (/addve)', r.call + ' · ' + r.date + ' ' + r.slot];
+      case 'session.addve':   return ['Add VE', r.call + ' · ' + r.date + ' ' + r.slot];
       case 'exam.authorize':  return ['Authorize in ExamTools', [r.applicant, r.room, r.date + ' ' + r.slot].filter(Boolean).join(' · ')];
       case 'session.removeve': return ['Removed VE from session', r.call + ' · ' + r.date + ' ' + r.slot];
       case 'exam.assign':     return [r.loaded ? 'Joined exam crew' : 'Exam function', [r.call || 'self', r.applicant, r.func, r.room].filter(Boolean).join(' · ')];
@@ -513,7 +513,7 @@
         demoSave(db);
       }
       return out;
-    });
+    }).catch(function (e) { if (e && !e.code) e.code = 'error'; throw e; });   // as the live doPost answers
     var body = Object.assign({ action: action, token: token }, viewAs ? { viewAs: viewAs } : {}, data || {});
     var sent = Date.now();
     return fetch(API, {
@@ -975,14 +975,10 @@
       });
       demoSave(db); return { ok: true, queued: q, skipped: sk };
     }
-    if (action === 'exam.authorize') {
-      if (!d.applicant) throw new Error('Load an applicant first.');
-      return { ok: true };
-    }
     if (action === 'session.addve') {
       demoNeed('Team Lead');
       var had = db.sessionVes.filter(function (x) { return x.date === d.date && x.slot === d.slot && x.call === d.call; })[0];
-      if (had) had.absent = '';   // already in: /addve still goes to the bot
+      if (had) had.absent = '';   // already in: Add VE still goes to the bot
       else db.sessionVes.push({ date: d.date, slot: d.slot, call: d.call, func: '', room: '', checkin: new Date().toISOString(), addedBy: me.call });
       demoSave(db); return { ok: true, unknown: !veName(d.call), already: !!had };
     }
@@ -991,7 +987,7 @@
       var call0 = String(d.call || '').toUpperCase();
       var sv = db.sessionVes.filter(function (x) { return x.date === d.date && x.slot === d.slot && x.call === call0; })[0];
       if (!sv && d.state === 'present' && !db.manifest.some(function (m) { return m.call === call0 && m.status !== 'Inactive'; }))
-        throw new Error(call0 + ' is not an active VE on the Manifest. Use /addve for someone new.');
+        throw new Error(call0 + ' is not an active VE on the Manifest. Use Add VE for someone new.');
       if (!sv) { sv = { date: d.date, slot: d.slot, call: call0, func: '', room: '', checkin: '', addedBy: me.call }; db.sessionVes.push(sv); }
       sv.absent = d.state === 'absent' ? me.call + ' ' + new Date().toISOString() : '';
       if (d.state === 'present' && !sv.checkin) sv.checkin = new Date().toISOString();
@@ -1755,6 +1751,9 @@
    * needs no change. Old pushes still read properly in the Activity Log.
    */
   ['tab-calendar', 'panel-calendar', 'vp-cal-chip'].forEach(function (id) { var n = $(id); if (n && n.parentNode) n.parentNode.removeChild(n); });
+  /* The Authorize button in Exam Details is gone too (owner, 2026-12-21). The bot could only post the
+     request to the session chat; Start exam… is where a start is allowed. Old requests still read in the log. */
+  (function () { var n = $('vp-authorize'); if (n && n.parentNode) n.parentNode.removeChild(n); })();
   (function () {
     var said = 'Next Available pushes the earliest bookable time 1 to 12 hours ahead, or to 5:00 AM the next morning (DAY), never past 5:00 AM the next morning. ';
     qsa('#dash-help p').forEach(function (p) { if (p.innerHTML.indexOf(said) >= 0) p.innerHTML = p.innerHTML.replace(said, ''); });
@@ -1876,7 +1875,7 @@
     try {
       sessRender(); stickRooms();
       if (me && vetaskDay && centralDate(new Date(nowMs())) !== vetaskDay) vetaskToday('day');   // the calendar day turned
-      if (me && !(d0tick++ % 15)) slotCheck();
+      if (me && !(d0tick++ % 15)) { slotAdvance(); slotCheck(); }
       if (me && !(d0tick % 2)) taskCheck();
     } catch (e) {}
     var d = new Date(nowMs());
@@ -2242,17 +2241,50 @@
     // edit replaces it in the outbox, so the post is never lost.
     if (outbox.some(function (r) { return r.id === rec.id && r.post; }) && rec.status === 'Reported') rec.post = true;
     outbox = outbox.filter(function (r) { return r.id !== rec.id; });
+    rec._q = Date.now();   // when it was queued: a result that waited too long is saved but not posted (flush)
     outbox.push(rec);
     store.set(LS, 'vp-outbox', outbox);
     flush();
   }
-  var flushing = false;
+  /*
+   * One result that the server keeps refusing must not hold back the rest (2026-12-21: from Dec 20 on, not
+   * one of a VE's results reached the server, behind one that failed every time). A refusal that is about the
+   * record itself is tried three times, then set aside in vp-outbox-held with the server's own words, and
+   * the results behind it go on. Busy, no answer or no network are tried again as before, without limit.
+   * A send that has had no answer for 90 seconds no longer blocks the next try (saving is by record id,
+   * so a second copy changes nothing).
+   */
+  var flushing = false, flushAt = 0, outboxHeld = store.get(LS, 'vp-outbox-held') || [];
+  function passing(err) {
+    return !err || !err.code || err.code === 'busy' || err.code === 'busy-partial' ||
+      /did not answer|fetch|network|load failed|timed? ?out|lock|try again|too many|exceeded/i.test(err.message || '');
+  }
+  function heldSay() {
+    if (!outboxHeld.length) return;
+    var h = outboxHeld[outboxHeld.length - 1];
+    el.sync.innerHTML = '<span>' + esc(outboxHeld.length + ' result' + (outboxHeld.length > 1 ? 's' : '') + ' not reported: ' +
+      (h.rec.applicant || 'no name') + ' ' + (h.rec.exam || '') + ' (' + h.why + ').') + '</span> <button type="button" class="btn" id="vp-held-retry">Try Again</button>';
+    el.sync.className = el.sync.className.replace(/\bis-\w+/g, '').trim() + ' is-error';
+  }
+  document.addEventListener('click', function (e) {
+    if (!e.target.closest('#vp-held-retry')) return;
+    outbox = outboxHeld.map(function (h) { delete h.rec._fails; return h.rec; }).concat(outbox); outboxHeld = [];
+    store.set(LS, 'vp-outbox', outbox); store.set(LS, 'vp-outbox-held', outboxHeld); flushing = false; flush();
+  });
   function flush() {
+    if (flushing && Date.now() - flushAt > 90000) flushing = false;
     if (flushing || !outbox.length || !me) return;
-    flushing = true;
+    flushing = true; flushAt = Date.now();
     say(el.sync, 'Sending to the Team Lead…');
     var rec = outbox[0];
-    (rec.drop ? call('results.drop', { id: rec.id }) : call('results.upsert', { rec: rec })).then(function (res) {
+    /*
+     * Late results (2026-12-21): screens held results for up to two days behind a refused record, and the
+     * VEs posted them in the chat by hand. A result queued over an hour ago (or before this version, with
+     * no queue time) is saved on the exam record but not posted to the session chat.
+     */
+    var send = Object.assign({}, rec), late = !!send.post && !(rec._q && Date.now() - rec._q < 3600000);
+    delete send._q; delete send._fails; if (late) send.post = false;
+    (rec.drop ? call('results.drop', { id: rec.id }) : call('results.upsert', { rec: send })).then(function (res) {
       if (res && res.noted) {
         // Not the official timer: the server put this time in the applicant's Exam Notes instead (owner, 2026-12-15).
         ws.times = (ws.times || []).filter(function (t) { return t.id !== rec.id; }); if (ws.meta) ws.meta.times = ws.times.slice();
@@ -2267,6 +2299,8 @@
       if (outbox.length) flush();
       else say(el.sync, rec.drop ? '' : rec.status === 'In progress' ? '✓ Team Lead sees: in progress'
         : '✓ Reported to the Team Lead' + (res && res.posted ? ' · ' + res.posted : ''), rec.drop ? '' : 'ok');
+      if (late && rec.status === 'Reported' && !(res && res.noted)) say(el.sync, '✓ Saved for ' + (rec.applicant || 'the applicant') + '. It was sent late, so it was not posted to the session chat.', 'ok');
+      if (!outbox.length) heldSay();   // anything set aside stays in view
       if (!$('panel-session').hidden) loadSchedule();
     }).catch(function (err) {
       flushing = false;
@@ -2283,9 +2317,30 @@
         if (!$('panel-session').hidden) loadSchedule();
         return;
       }
-      say(el.sync, 'Not reported yet. Retrying…', 'error');
+      // A refused "remove the unstarted record" means the record was started or completed after all (a Team
+      // Lead's Complete, for one): leaving it is right. On Dec 19 one of these held a VE's results for two days.
+      if (rec.drop && !passing(err)) {
+        outbox = outbox.filter(function (r) { return r !== rec; }); store.set(LS, 'vp-outbox', outbox);
+        if (outbox.length) flush(); else { say(el.sync, '', ''); heldSay(); }
+        return;
+      }
+      if (!passing(err)) {
+        rec._fails = (rec._fails || 0) + 1;
+        if (rec._fails >= 3) {
+          outbox = outbox.filter(function (r) { return r !== rec; });
+          outboxHeld.push({ rec: rec, why: err.message, at: new Date().toISOString() }); outboxHeld = outboxHeld.slice(-20);
+          store.set(LS, 'vp-outbox', outbox); store.set(LS, 'vp-outbox-held', outboxHeld);
+          logEvent('result-held', 'Result not reported', (rec.applicant || '') + ' · ' + (rec.exam || '') + ' · ' + err.message);
+          if (ws.recId === rec.id && rec.status === 'Reported') say(el.status, 'Not reported: ' + err.message, 'error');
+          if (outbox.length) flush(); else heldSay();
+          return;
+        }
+        store.set(LS, 'vp-outbox', outbox);
+      }
+      say(el.sync, 'Not reported yet (' + ((err && err.message) || 'no answer') + '). Retrying…', 'error');
     });
   }
+  setTimeout(heldSay, 0);
   setInterval(flush, 30000);
   window.addEventListener('online', flush);
   /** Anything done on this applicant beyond loading them: stopwatch, a typed time or a score. */
@@ -2345,38 +2400,44 @@
   });
 
   /** SEND: post the time and score, keep the applicant loaded. Returns the copy text, or null. */
-  function sendResult() {
+  /** The form checks before a result is sent; each failure says what to fix. (Split from sendResult, 2026-12-21.) */
+  function resultCheck() {
     var x = EXAMS[exam()], raw = el.score.value.trim(), score = +raw;
     if (raw === '' || !Number.isInteger(score) || score < 0 || score > x.out) {
       el.score.setAttribute('aria-invalid', 'true'); el.score.focus();
       say(el.status, 'Enter the number correct, 0 to ' + x.out + '.', 'error');
-      return;
+      return false;
     }
     if (!el.applicant.value.trim()) {
       el.applicant.setAttribute('aria-invalid', 'true'); el.applicant.focus();
       say(el.status, 'Enter the applicant name before reporting.', 'error');
-      return;
+      return false;
     }
     el.applicant.removeAttribute('aria-invalid');
     var ageRaw = el.age.value.trim();
     if (ageRaw !== '' && !(/^\d{1,3}$/.test(ageRaw) && +ageRaw >= 1 && +ageRaw <= 120)) {
       el.age.setAttribute('aria-invalid', 'true'); el.age.focus();
       say(el.status, 'Check the age, or leave it blank for an adult.', 'error');
-      return;
+      return false;
     }
     if (!sqValid(sqValue())) {
       var needText = el.sq.value === 'OTHER';
       (needText ? el.sqOther : el.sq).setAttribute('aria-invalid', 'true');
       (needText ? el.sqOther : el.sq).focus();
       say(el.status, needText ? 'Enter where the applicant heard about PARC (SQ Other).' : 'Choose the SQ before saving.', 'error');
-      return;
+      return false;
     }
     if (ws.sw.since) { ws.sw.acc = swElapsed(); ws.sw.since = null; }
     if (Math.round(swElapsed()) <= 0) {
       if ($('dash-sw-set')) { $('dash-sw-set').setAttribute('aria-invalid', 'true'); $('dash-sw-set').focus(); }
       say(el.status, 'Enter the exam time (Set Time), or use the stopwatch, before saving.', 'error');
-      return;
+      return false;
     }
+    return true;
+  }
+  function sendResult() {
+    if (!resultCheck()) return;
+    var x = EXAMS[exam()], score = +el.score.value.trim(), ageRaw = el.age.value.trim();
     if (!ws.recId) { ws.recId = uid(); ws.started = new Date(Date.now() - swElapsed() * 1000).toISOString(); }
     var pass = score >= x.pass;
     // What gets copied and sent: Name | SQ | AGE | Time | Exam | Score
@@ -2404,16 +2465,48 @@
     logEvent('send-result', 'Sent result', copy);
     return copy;
   }
+  /*
+   * The official result (owner, 2026-12-15; kept 2026-12-21): only the VE whose session function includes TIME,
+   * in the applicant's room, sends it. Anyone else's SEND goes to the applicant's Exam Notes and is not posted
+   * to the session chat. The server decides (officialTimer_); this says the same before the VE sends, since
+   * VEs pressed SEND, saw "Sent", and the result never reached the chat (32 results from Dec 15 to 21).
+   */
+  function officialWhy() {
+    // What the server holds is what was checked in or updated, not what is on screen now.
+    var fs = funcList(ws.inFunc != null ? ws.inFunc : myPick.get()), rm = ws.inRoom || el.myRoom.value, mine = /^RM\d{1,2}$/.test(rm || '') ? 'R' + rm.slice(2) : '';
+    var b = ws.bookingId ? bookings.filter(function (x) { return x.id === ws.bookingId; })[0] : null;
+    var theirs = b && b.where && b.where.room ? b.where.room : '';
+    if (!checkedIn()) return { why: 'you are not checked in to ' + el.slot.value + ' on this date', fix: 'Check in to this session with My session function set to TIME, then send.' };
+    if (fs.indexOf('TIME') < 0) return { why: 'your session function is not TIME', fix: 'To send the official result, set My session function to TIME and select Update, or ask the TIME VE in the applicant\'s room to send it.' };
+    if (!theirs) return { why: 'the applicant has not been moved to a room', fix: 'Ask the Setup VE to MOVE the applicant into your room, then send.' };
+    if (theirs !== mine) return { why: 'the applicant is in ' + theirs + ' and you are in ' + (mine || 'no room'), fix: 'Ask the TIME VE in ' + theirs + ' to send it, or have the applicant moved to your room.' };
+    return null;
+  }
+  function confirmOfficial(go) {
+    if (!resultCheck()) return;   // a missing score, time or SQ is said first
+    var why = officialWhy();
+    if (!why) { go(); return; }
+    ask('This Result Goes to Exam Notes',
+      '<p>The official result comes only from the VE whose session function includes TIME, in the applicant\'s room. Here, ' + esc(why.why) + '.</p>' +
+      '<p>If you send it, the time and score are saved in the applicant\'s Exam Notes. They are not the official record and are not posted to the session chat.</p>' +
+      '<p>' + esc(why.fix) + '</p>',
+      'Send to Exam Notes').then(function (ok) { if (ok) go(); });
+  }
   if ($('dash-send')) $('dash-send').addEventListener('click', function () {
-    var wasSent = ws.reported, copy = sendResult();
-    if (copy) say(el.status, (wasSent ? 'Correction sent' : 'Sent') + ': the time is on the applicant. ' + el.applicant.value.trim() + ' stays loaded.', 'ok');
+    confirmOfficial(function () {
+      var wasSent = ws.reported, copy = sendResult();
+      if (copy) say(el.status, (wasSent ? 'Correction sent' : 'Sent') + ': the time is on the applicant. ' + el.applicant.value.trim() + ' stays loaded.', 'ok');
+    });
   });
   $('dash-save').addEventListener('click', function () {
-    var copy = ws.reported && ws.last ? ws.last : sendResult();
-    if (!copy) return;
-    logEvent('copy-result', 'Copied result', copy);
-    copyText(copy).then(function () { say(el.status, 'Saved and copied.', 'ok'); })
-      .catch(function () { say(el.status, 'Saved. Copy the result below by hand.', ''); });
+    var save = function () {
+      var copy = ws.reported && ws.last ? ws.last : sendResult();
+      if (!copy) return;
+      logEvent('copy-result', 'Copied result', copy);
+      copyText(copy).then(function () { say(el.status, 'Saved and copied.', 'ok'); })
+        .catch(function () { say(el.status, 'Saved. Copy the result below by hand.', ''); });
+    };
+    if (ws.reported && ws.last) save(); else confirmOfficial(save);   // copying a result already sent asks nothing
   });
   // Clear Applicant (owner, 2026-12-19; was "New Applicant"). Set here too, so the page from before the rename reads the same.
   $('dash-new').textContent = 'Clear Applicant';
@@ -2480,7 +2573,7 @@
     }
     say(st, 'Checking in…');
     return call('session.checkin', { date: el.date.value, slot: el.slot.value, room: el.myRoom.value, func: f }).then(function () {
-      ws.checkedIn = el.date.value + '|' + el.slot.value; ws.inRoom = el.myRoom.value; ws.checkedInAs = me ? me.call : '';
+      ws.checkedIn = el.date.value + '|' + el.slot.value; ws.inRoom = el.myRoom.value; ws.inFunc = f; ws.checkedInAs = me ? me.call : '';
       if (!wasIn || !ws.checkinAt) { ws.checkinAt = new Date().toISOString(); ws.lockAt = Date.now() + sessStart(); }
       else if (clicked) sessAdd('Update');
       saveWs(); renderReady(); sessRender();
@@ -2685,15 +2778,18 @@
 
   /* The screen follows the VE's function: TIME, READ, or everyone else. */
   /** Only the role screens a user's role reaches are offered; one they cannot use falls back to automatic. */
+  /** Admin and up choose any layout and any session with no warnings; their session moves on by itself (owner, 2026-12-21). */
+  function adminFree() { return !!me && rank(me.role) >= rank('Admin'); }
   function screenOptions() {
-    // Role layouts show to everyone but are greyed out and can't be chosen below their role (owner, 2026-12-17).
+    // Role layouts show to everyone but are greyed out and can't be chosen below their role (owner, 2026-12-17);
+    // Admin and up can choose every one of them (owner, 2026-12-21).
     qsa('#vp-layout option[data-min]').forEach(function (o) {
-      var ok = !!me && rank(me.role) >= rank(o.getAttribute('data-min'));
+      var ok = !!me && (adminFree() || rank(me.role) >= rank(o.getAttribute('data-min')));
       o.hidden = false; o.disabled = !ok;
       o.title = ok ? '' : o.getAttribute('data-min') + ' and up';
     });
     var cur = $('vp-layout').value;
-    if (ROLE_SCREENS[cur] && !(me && rank(me.role) >= rank(ROLE_SCREENS[cur]))) { $('vp-layout').value = ''; ws.layout = ''; saveWs(); }
+    if (ROLE_SCREENS[cur] && !(me && (adminFree() || rank(me.role) >= rank(ROLE_SCREENS[cur])))) { $('vp-layout').value = ''; ws.layout = ''; saveWs(); }
   }
   function layoutFor() {
     var o = $('vp-layout').value;
@@ -3325,9 +3421,12 @@
     if (b.status === 'In progress' && b.ve !== me.call) checks.push('<p>' + esc(b.ve) + ' already has ' + esc(b.name) + ' in progress.</p>');
     if (b.status === 'Done') checks.push('<p>' + esc(b.name) + ' is already done' + (b.ve ? ' (' + esc(b.ve) + ')' : '') + '. Loading starts another exam record; the finished one stays as it is.</p>');
     if (b.date !== centralDate()) checks.push('<p>' + esc(b.name) + ' is booked for ' + esc(dayLabel(b.date, true)) + ', not today.</p>');
-    // Every load says why (owner, 2026-12-15): the dialog asks, after any warnings.
-    if (!checks.length) { openLoadDlg(b, examCode, false); return; }
-    ask('Load ' + b.name + '?', checks.join(''), 'Continue').then(function (ok) { if (ok) openLoadDlg(b, examCode, false); });
+    // Load goes straight in (owner, 2026-12-21: the Load dialog waited on the eligibility check and slowed
+    // every load). The applicant comes in loaded, not started; Start exam… in Exam Details checks
+    // eligibility and allows the start. The warnings above still ask first.
+    var go = function () { loadBooking(b, examCode || null, { mode: 'review' }); };
+    if (!checks.length) { go(); return; }
+    ask('Load ' + b.name + '?', checks.join(''), 'Continue').then(function (ok) { if (ok) go(); });
   });
 
   /* ======================================== Main Room Setup (Pre-Load) */
@@ -3346,6 +3445,7 @@
     if (!HAS_SETUP) return;
     var on = setupOn();
     ($('vp-side') || $('vp-setup')).hidden = !on;   // vp-side holds the Tracker and Setup on the newer page
+    if ($('vp-side') && $('vp-setup').parentNode !== $('vp-side')) $('vp-setup').hidden = !on;   // the Setup layout: its own pane under ASET
     work.classList.toggle('has-setup', on && work.getAttribute('data-layout') === 'main');
     if (on) tkRender();
     if (on && !suOpen && ws.suId) {
@@ -3484,9 +3584,8 @@
   function suPick(b, quiet) {
     suOpen = b; ws.suId = b.id; ws.suAt = new Date().toISOString(); saveWs();
     // With ASET on, the applicant's line in ASET opens, whatever opened Setup: the Tracker, Session Applicants
-    // or ASET itself (owner, 2026-12-19). In the Setup layout Setup shows right under the ASET list; before,
-    // only an ASET double-click showed it there and anything else filled a Setup pane that stayed folded away.
-    // In the Overlord Layout Setup is under the Applicant Tracker on the right (asetPlaceSetup).
+    // or ASET itself (owner, 2026-12-19). In the Setup layout Setup is its own pane right under ASET; in the
+    // Overlord Layout it is under the Applicant Tracker on the right (asetPlaceSetup).
     if (asetOn()) { asetSu = b.id; asetPlaceSetup(); }
     $('vp-su-empty').hidden = true; $('vp-su-form').hidden = false;
     suFill(b); suWas(); renderSchedule();
@@ -3927,7 +4026,7 @@
         var first = String(v.name || '').trim().split(/\s+/)[0] || '';
         if (/^sample$/i.test(first)) first = String(v.name || '').trim().split(/\s+/).pop();   // demo names start "Sample"
         var noEt = !!et.calls && et.calls.indexOf(String(v.call).toUpperCase()) < 0;
-        return '<li' + (noEt ? ' class="is-noet" title="' + esc(v.call + ' is checked in here but not on the ExamTools session' + etWhen + '. Use /addve to add them.') + '"' : '') + '>' +
+        return '<li' + (noEt ? ' class="is-noet" title="' + esc(v.call + ' is checked in here but not on the ExamTools session' + etWhen + '. Use Add VE to add them.') + '"' : '') + '>' +
           '<span class="vp-tl__vc mono">' + esc(v.call) + '</span> <span class="vp-tl__vn">' + esc(first) + '</span>' +
           ' <span class="vp-tl__vt mono">' + (v.checkin ? esc(clock24(v.checkin)) : '—') + '</span> <span class="vp-tl__vf">' + esc(v.func || '—') + '</span>' +
           (noEt ? '<span class="sr-only"> (not on ExamTools)</span>' : '') + '</li>';
@@ -5046,21 +5145,6 @@
     if (t && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); showManifest(t, t.getAttribute('data-manifest')); }
   });
 
-  /* Authorize (owner, 2026-12-12): ask the bot to authorize the loaded applicant in ExamTools. */
-  if ($('vp-authorize')) $('vp-authorize').title = 'Posts the loaded applicant to the session chat, for a VE there to authorize in ExamTools';
-  if ($('vp-authorize')) $('vp-authorize').addEventListener('click', function () {
-    var name = el.applicant.value.trim(), st = el.status;
-    if (!name) { say(st, 'Load an applicant first.', 'error'); return; }
-    var m = ws.meta || {};
-    say(st, 'Asking ExamTools to authorize ' + name + '…');
-    call('exam.authorize', { applicant: name, bookingId: ws.bookingId || '', date: el.date.value, slot: el.slot.value,
-      room: el.examRoom.value, exams: m.exams && m.exams.length ? m.exams : [exam()] }).then(function () {
-      // The bot cannot authorize in ExamTools itself (examtools_client has no authorize_applicant): it posts
-      // the request to the session's Telegram chat, and a VE there authorizes by hand (checked 2026-12-19).
-      say(st, (DEMO ? 'Demo: ' : '') + 'Sent: the bot posts ' + name + ' to the ' + el.slot.value + ' chat, for a VE there to authorize in ExamTools.', 'ok');
-    }).catch(function (err) { say(st, err.message, 'error'); });
-  });
-
   $('vp-sched-hide').addEventListener('change', renderSchedule);
   $('vp-sched-refresh').addEventListener('click', loadSchedule);
   el.date.addEventListener('change', function () { slotCheck(); jumpPending = true; loadSchedule(); });
@@ -5105,8 +5189,30 @@
     w.hidden = !bad;
     if (bad) w.textContent = room + ' is set to ' + task + ': My session function should be ' + ok.join(', ') + ' only.';
   }
+  /*
+   * Admin and up (owner, 2026-12-21): no session warning, and at each new session their session moves to it by
+   * itself. A session they pick by hand stays until the next one starts. With an exam loaded and not yet sent,
+   * the move waits until it is sent or cleared.
+   */
+  var slotNowWas = '';
+  function slotAdvance() {
+    if (!me) return;
+    var now = sessionFor(new Date(nowMs()));
+    if (!slotNowWas) { slotNowWas = now; return; }
+    if (now === slotNowWas) return;
+    // Mid-exam, a walk-in's result would be filed under the new session: move on once it is sent or cleared.
+    if (adminFree() && ws.recId && !ws.reported && el.applicant.value.trim()) return;
+    slotNowWas = now;
+    if (!adminFree() || !now || el.slot.value === now) return;
+    if (![].some.call(el.slot.options, function (o) { return o.value === now; })) return;
+    var today = centralDate(new Date(nowMs()));
+    if (el.date.value !== today) { el.date.value = today; el.date.dispatchEvent(new Event('change')); }
+    el.slot.value = now; el.slot.dispatchEvent(new Event('change'));
+    logEvent('session-advance', 'Session moved on', now);
+  }
   function slotCheck() {
     var w = $('vp-slotwarn'); if (!w || !me) return;
+    if (adminFree()) { el.slot.classList.remove('is-wrongslot'); el.date.classList.remove('is-wrongslot'); w.hidden = true; return; }
     var ok = slotsOk(), today = centralDate(new Date(nowMs()));
     var bad = el.date.value !== today || !ok[el.slot.value];
     el.slot.classList.toggle('is-wrongslot', bad);
@@ -5198,8 +5304,9 @@
     var l = work.getAttribute('data-layout');
     return l === 'setup' || (l === 'main' && work.getAttribute('data-screen') === 'ol');
   }
-  /** Setup opens under the ASET list in the Setup layout only. In the Overlord Layout it opens under the
-   *  Applicant Tracker in the pinned right-hand column (owner, 2026-12-19, superseding Setup under ASET). */
+  /** In the Setup layout Setup is its own pane right under ASET (owner, 2026-12-21: "together but not bound
+   *  to each other"); it used to open inside the ASET pane. In the Overlord Layout it is under the Applicant
+   *  Tracker in the pinned right-hand column (owner, 2026-12-19). */
   function asetSuHere() { return !!work && !!$('vp-aset') && work.getAttribute('data-layout') === 'setup'; }
   /** The Setup pane under the ASET list, shown or folded away. */
   function asetSuShow(on) {
@@ -5300,21 +5407,22 @@
       li.classList.toggle('is-alarm-crit', a === 'crit');
     });
   }
-  /** Setup sits under the ASET list in the Setup layout, and back under the Tracker everywhere else. */
+  /** Setup is a pane of its own right after ASET in the Setup layout (grid area sx), and back under the
+   *  Tracker everywhere else. ASET's own Setup box stays folded away. */
   function asetPlaceSetup() {
-    var su = $('vp-setup'), box = $('vp-aset-su'), side = $('vp-side');
-    if (!su || !box || !side) return;   // the page before 2026-12-17 has no ASET pane
-    if (!su || !box || !side) return;
-    if (asetSuHere()) { if (su.parentNode !== box) box.appendChild(su); asetSuShow(!!asetSu); }
-    else { if (su.parentNode !== side) side.appendChild(su); asetSuShow(false); if (!asetOn()) asetSu = null; }   // asetSu also marks the open line in ASET
+    var su = $('vp-setup'), aset = $('vp-aset'), side = $('vp-side');
+    if (!su || !aset || !side) return;   // the page before 2026-12-17 has no ASET pane
+    asetSuShow(false);
+    if (asetSuHere()) { if (su.previousElementSibling !== aset) aset.parentNode.insertBefore(su, aset.nextSibling); su.hidden = !setupOn(); }
+    else { if (su.parentNode !== side) side.appendChild(su); su.hidden = false; if (!asetOn()) asetSu = null; }   // asetSu also marks the open line in ASET
   }
   if ($('vp-aset-list')) $('vp-aset-list').addEventListener('dblclick', function (e) {
     var li = e.target.closest('[data-aset]'); if (!li) return;
     var id = li.getAttribute('data-aset'), b = bookings.filter(function (x) { return x.id === id; })[0]; if (!b) return;
     var sel0 = window.getSelection && window.getSelection(); if (sel0) sel0.removeAllRanges();
-    // A second double-click closes Setup (on any line while it is open, owner 2026-12-17).
-    // In the Overlord Layout, where Setup stays in the right-hand column, it closes Setup there.
-    if (asetSu) { if (!asetSuHere()) { suClose(); return; } asetSu = null; asetSuShow(false); asetRender(); return; }
+    // A second double-click closes Setup (on any line while it is open, owner 2026-12-17): its pane shows
+    // the empty note again, under ASET in the Setup layout and under the Tracker in the Overlord Layout.
+    if (asetSu) { suClose(); return; }
     asetSu = id; asetPlaceSetup(); suPick(b, true);
     // …and the applicant goes into the Applicant pane (Review Purposes Only: no timer, not an attempt),
     // unless an exam already started here is not reported yet.
@@ -5873,7 +5981,7 @@
   /* ---------------------------------------- VEs in this session (Team Lead) */
   var roster = [];
   function boardSession() { return $('vp-board-slot').value; }
-  /** /addve's own session list: the session running now first, then the others. */
+  /** Add VE's own session list: the session running now first, then the others. */
   function fillAddveSlot() {
     var sel = $('vp-addve-slot'); if (!sel) return;
     var now = sessionFor(new Date()), keep = sel.value;
@@ -5906,7 +6014,7 @@
             ? pill('Absent', 'fail') + ' <span class="dash-tag" title="Marked absent by ' + esc(v.absent) + '">' + esc(v.absent.split(' ')[0]) + '</span>'
             : v.checkin ? esc(utcTime(v.checkin)) + 'Z' : '—') + '</td>' +
           '<td data-label="On exams" class="num">' + (v.exams || 0) + '</td>' +
-          '<td data-label="Added by">' + (v.addedBy && v.addedBy !== v.call ? esc(v.addedBy) + ' <span class="dash-tag">/addve</span>' : 'Self') + '</td>' +
+          '<td data-label="Added by">' + (v.addedBy && v.addedBy !== v.call ? esc(v.addedBy) + ' <span class="dash-tag">Add VE</span>' : 'Self') + '</td>' +
           '<td class="actions"><button type="button" class="btn" data-attend="' + esc(v.call) + '" data-state="' + (v.absent ? 'present' : 'absent') + '">' +
             (v.absent ? 'Mark Present' : 'Mark Absent') + '</button>' +
             (admin ? ' <button type="button" class="btn" data-rmve="' + esc(v.call) + '">Remove</button>' +
@@ -5916,23 +6024,52 @@
       }).join('') : '<tr><td colspan="8"><p class="vp-empty">No VEs checked in to ' + esc(slot) + ' yet.</p></td></tr>';
     }).catch(function (err) { say($('vp-svs-status'), err.message, 'error'); });
   }
+  /*
+   * Add VE (owner, 2026-12-21: renamed from /addve; adds and removals grouped). One or more call signs,
+   * by spaces or commas. Each goes to the server as before, one after another; the bot sends the ones
+   * for one session as one /addve, so the admin chat gets one message listing them all.
+   */
+  (function () {
+    var f = $('vp-addve-form'), b = f && f.querySelector('button[type="submit"]'), i = $('vp-addve');
+    if (b) b.textContent = 'Add VE';
+    if (i) { i.maxLength = 160; i.placeholder = 'CALLSIGN, CALLSIGN'; }
+    var l = f && f.querySelector('label[for="vp-addve"]'); if (l) l.textContent = 'Add VEs who did not sign up: one or more call signs';
+  })();
   $('vp-addve-form').addEventListener('submit', function (e) {
     e.preventDefault();
-    var st = $('vp-svs-status'), raw = $('vp-addve').value.trim();
-    var m = /^(?:\/?addve\s+)?([A-Za-z0-9]{1,2}[0-9][A-Za-z0-9]{1,4})$/i.exec(raw);
+    var st = $('vp-svs-status'), raw = $('vp-addve').value.trim().replace(/^\/?addve\s+/i, '');
     // The session: the one chosen beside Add (the session running now unless changed), not the Board's filter.
     // The page in service before 2026-12-13 has no session list beside Add: it uses the Board's session.
     var pick = $('vp-addve-slot'), slot = pick ? pick.value : boardSession(), date = $('vp-board-date').value || centralDate();
     if (!slot) { say(st, pick ? 'Choose the session to add the VE to.' : 'Choose one session above first.', 'error'); (pick || $('vp-board-slot')).focus(); return; }
-    if (!m) { say(st, 'Type the call sign, for example KD0XAG (or /addve KD0XAG).', 'error'); $('vp-addve').focus(); return; }
-    var c = m[1].toUpperCase(), btn = $('vp-addve-form').querySelector('button[type="submit"]');
-    btn.disabled = true; say(st, 'Sending /addve ' + c + ' for ' + slot + '…');
-    call('session.addve', { date: date, slot: slot, call: c }).then(function (res) {
-      btn.disabled = false; $('vp-addve').value = '';
-      say(st, (DEMO ? 'Demo: ' : '') + 'Sent /addve ' + c + ' ' + slot + ' to the bot' + (res.already ? ' (' + c + ' was already in the session here)' : '; ' + c + ' added to ' + slot) + '.' +
-        (res.unknown ? ' ' + c + ' is not on the manifest yet, so an Admin will need to add them.' : ''), 'ok');
+    var words = raw.split(/[\s,;]+/).filter(Boolean);
+    var bad = words.filter(function (w) { return !/^[A-Za-z0-9]{1,2}[0-9][A-Za-z0-9]{1,4}$/.test(w); });
+    if (!words.length || bad.length) {
+      say(st, bad.length ? 'Not a call sign: ' + bad.join(', ') + '.' : 'Type the call sign, for example KD0XAG. Several can go at once: KD0XAG, KD0XAH.', 'error');
+      $('vp-addve').focus(); return;
+    }
+    var calls = words.map(function (w) { return w.toUpperCase(); }).filter(function (c, k, a) { return a.indexOf(c) === k; });
+    if (calls.length > 20) { say(st, 'Add up to 20 VEs at a time.', 'error'); return; }
+    var btn = $('vp-addve-form').querySelector('button[type="submit"]');
+    btn.disabled = true; say(st, 'Sending Add VE for ' + calls.join(', ') + ' (' + slot + ')…');
+    var sent = [], already = [], unknown = [], failed = [];
+    calls.reduce(function (p, c) {
+      return p.then(function () {
+        return call('session.addve', { date: date, slot: slot, call: c }).then(function (res) {
+          sent.push(c); if (res.already) already.push(c); if (res.unknown) unknown.push(c);
+        }).catch(function (err) { failed.push({ c: c, why: err.message }); });
+      });
+    }, Promise.resolve()).then(function () {
+      btn.disabled = false;
+      $('vp-addve').value = failed.map(function (x) { return x.c; }).join(', ');   // what did not go stays to try again
+      var msg = (sent.length ? (DEMO ? 'Demo: ' : '') + 'Sent Add VE for ' + sent.join(', ') + ' (' + slot + ') to the bot' +
+          (sent.length > 1 ? '; it adds them in ExamTools together and reports in one message in the admin chat.' : '.') : '') +
+        (already.length ? ' Already in the session here: ' + already.join(', ') + '.' : '') +
+        (unknown.length ? ' Not on the manifest yet, so an Admin will need to add them: ' + unknown.join(', ') + '.' : '') +
+        (failed.length ? ' Not sent: ' + failed.map(function (x) { return x.c + ' (' + x.why + ')'; }).join('; ') + '.' : '');
+      say(st, msg.trim(), failed.length ? 'error' : 'ok');
       loadRoster();
-    }).catch(function (err) { btn.disabled = false; say(st, err.message, 'error'); });
+    });
   });
   /** FR-03: who ExamTools lists on this session against who is checked in here. The portal only reads ExamTools. */
   /**
@@ -5978,7 +6115,7 @@
       (notHere.length ? '<p><strong>In ExamTools, not checked in here:</strong></p><ul class="vp-etcheck__list">' +
         notHere.map(function (c) { return '<li><span class="call">' + esc(c) + '</span>' + btns(c) + '</li>'; }).join('') + '</ul>' : '') +
       (notEt.length ? '<p><strong>Checked in here, not on the ExamTools session:</strong> ' + notEt.map(esc).join(', ') +
-        '. Use /addve to add them in ExamTools.</p>' : '') +
+        '. Use Add VE to add them in ExamTools.</p>' : '') +
       (absentInEt.length ? '<p><strong>Marked absent here, still on the ExamTools session:</strong></p><ul class="vp-etcheck__list">' +
         absentInEt.map(function (c) {
           return '<li><span class="call">' + esc(c) + '</span> ' + (pend.indexOf(c) >= 0
@@ -5997,7 +6134,8 @@
       if (!ok) return loadRoster();
       return call('session.etremove', { date: $('vp-board-date').value, slot: slot, calls: calls }).then(function (res) {
         var q = res.queued || [], sk = res.skipped || [];
-        say(st, (q.length ? 'Asked the bot to remove ' + q.join(', ') + ' from ExamTools. It reports in the admin channel within a minute.' : 'Nothing was sent.') +
+        say(st, (q.length ? 'Asked the bot to remove ' + q.join(', ') + ' from ExamTools' + (q.length > 1 ? ' together' : '') +
+          '. It reports in the admin channel' + (q.length > 1 ? ' in one message' : '') + ' within two minutes.' : 'Nothing was sent.') +
           (sk.length ? ' Not sent: ' + sk.join('; ') + '.' : ''), q.length ? 'ok' : 'error');
         return loadRoster();
       }).catch(function (err) { say(st, err.message, 'error'); return loadRoster(); });
@@ -6015,7 +6153,7 @@
     return call('session.attend', { date: $('vp-board-date').value, slot: boardSession(), call: c, state: state }).then(function () {
       say(st, c + ' marked ' + state + ' for ' + boardSession() + '. ExamTools is not changed.', 'ok');
       return loadRoster();
-    }).catch(function (err) { say(st, err.message, 'error'); });
+    }).catch(function (err) { say(st, err.message.replace(/\/addve/g, 'Add VE'), 'error'); });   // the server's own wording, renamed
   }
   // Guarded: the encrypted page deploys from VE_Scripts on its own schedule, and a
   // missing form must not stop the rest of the portal from starting.

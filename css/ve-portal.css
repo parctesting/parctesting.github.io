@@ -1186,6 +1186,17 @@ main.dash { max-width: none; }
   /* A fixed height (level with Reader Applicant + Reader Script) so its own content never stretches the rows. */
   height: calc(100vh - var(--vp-stick-h, 0px) - 1.5rem); min-height: calc(24rem + var(--vp-cur-h, 0px) + var(--sp-4, 1rem));
   border-top: 3px solid var(--au-orange, #E87722); padding-bottom: var(--sp-2, .5rem); }
+/* Setup under ASET (owner, 2026-12-21: "together but not bound to each other"). In the Setup layout ASET
+   keeps the right-hand column's top part, and Setup is its own pane right under it, not inside it: the two
+   end level with Reader Applicant + Reader Script and each scrolls on its own. Setup shares ASET's grid
+   area and starts one ASET height plus the gap down, so it sits right under ASET whatever its own height. */
+.vp-work[data-layout="setup"] {
+  --vp-col-h: calc(100vh - var(--vp-stick-h, 0px) - 1.5rem);
+  --vp-aset-h: max(14rem, (var(--vp-col-h) - var(--sp-4, 1rem)) * .45);
+}
+.vp-work[data-layout="setup"] > .vp-aset { height: var(--vp-aset-h); min-height: 0; }
+.vp-work[data-layout="setup"] > .vp-su { grid-area: as; align-self: start; margin-top: calc(var(--vp-aset-h) + var(--sp-4, 1rem));
+  max-height: max(10rem, var(--vp-col-h) - var(--vp-aset-h) - var(--sp-4, 1rem)); overflow-y: auto; overscroll-behavior: contain; }
 .vp-aset__head { display: flex; align-items: center; gap: .5rem; }
 .vp-aset__head h2 { margin: 0; }
 .vp-aset__btns { margin-left: auto; display: inline-flex; gap: 4px; }
@@ -1254,7 +1265,7 @@ main.dash { max-width: none; }
   .vp-work[data-layout="setup"] { grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(20rem, 1fr); grid-template-areas: "cur cur as" "s1 s1 as" "s2 s3 su" "et et et"; }
 }
 @media (max-width: 64rem) {
-  .vp-work[data-layout="setup"] { grid-template-columns: minmax(0, 1fr); grid-template-areas: "cur" "as" "s1" "s2" "s3" "su" "et"; }
+  .vp-work[data-layout="setup"] { grid-template-columns: minmax(0, 1fr); grid-template-areas: "cur" "as" "sx" "s1" "s2" "s3" "su" "et"; }
   .vp-work[data-layout="setup"] > .vp-aset { height: 80vh; }
 }
 @media (prefers-reduced-motion: reduce) { .vp-aset__it.is-alarm, .vp-aset__it.is-alarm-crit { animation-duration: 1.2s; } }
@@ -1285,6 +1296,10 @@ main.dash { max-width: none; }
 .vp-tl { padding: .35rem .5rem .45rem; margin: .35rem 0; }
 .vp-tl[hidden] { display: none; }
 .vp-tl__head { display: flex; align-items: center; gap: .6rem; margin-bottom: .3rem; }
+/* The colour key grew with the ExamTools colours (2026-12-19) and pushed One row and Hide off a phone's
+   screen: the head wraps, and the key takes what room is left on its line. */
+.vp-tl__head { flex-wrap: wrap; row-gap: .2rem; }
+.vp-tl__key { flex: 1 1 14rem; min-width: 0; }
 .vp-tl__head h2 { margin: 0; font-size: .95rem; }
 .vp-tl__key { font-size: .68rem; color: var(--ink-2, #666); display: inline-flex; align-items: center; gap: .3rem; }
 .dash .vp-tl__fold { margin-left: auto; min-height: 1.5rem; padding: 0 .5rem; font-size: .72rem; }
@@ -1411,8 +1426,9 @@ html.vp-scroll-hold { overflow: hidden; }
    scrolls on its own (a short box), and Setup under it takes its full height in the page, not a second
    small scroll box inside the pane. */
 @media (max-width: 64rem) {
-  .vp-work[data-layout="setup"] { grid-template-columns: minmax(0, 1fr); grid-template-areas: "cur" "as" "s1" "s2" "s3" "su" "et"; }
+  .vp-work[data-layout="setup"] { grid-template-columns: minmax(0, 1fr); grid-template-areas: "cur" "as" "sx" "s1" "s2" "s3" "su" "et"; }
   .vp-work[data-layout="setup"] > .vp-aset { height: auto; min-height: 0; overflow: visible; }
+  .vp-work[data-layout="setup"] > .vp-su { grid-area: sx; margin-top: 0; max-height: none; overflow: visible; }
   .vp-work > .vp-aset .vp-aset__list { flex: none; max-height: 20rem; }
   .vp-work > .vp-aset.has-su .vp-aset__list { height: auto; max-height: 13rem; min-height: 7rem; }
   .vp-work > .vp-aset .vp-aset__su { flex: none; max-height: none; min-height: 0; overflow: visible; }
@@ -1427,3 +1443,21 @@ html.vp-scroll-hold { overflow: hidden; }
 .vp-tl__ves li.is-noet + li, .vp-tl__ves li.is-etonly + li { margin-top: 1px; }
 .vp-tl__vkey { font-weight: 700; }
 .vp-tl--etonly { --tl-c: #FF8F00; }
+
+/* ======================= Phones (owner, 2026-12-21: "check the phone more") =======================
+   Stacked tables: a line's values wrap onto more lines in the value column instead of running past the
+   box (Status with the exam times, FRN · PIN, an applicant's call sign and city), and a session's heading
+   bar runs the full width. Session Applicants shows more of the day before its own scrolling starts.
+   The Team Lead key gets a line of its own under the heading and buttons, and reads as text. */
+@media (max-width: 40rem) {
+  .vp-table--stack, .vp-table--stack tbody { display: block; width: 100%; }
+  .vp-table--stack td { flex-wrap: wrap; row-gap: var(--sp-1); padding-left: calc(6.5rem + 2 * var(--sp-3)); }
+  .vp-table--stack td::before { margin-left: calc(-6.5rem - var(--sp-3)); }
+  .vp-table--stack td > * { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+  .vp-table--stack tr.vp-group > th, .vp-table--stack tr.vp-day > th { display: block; }
+  .vp-table--stack tr.vp-group, .vp-table--stack tr.vp-day { padding: 0; }
+  .vp-roster-wrap > .vp-table--stack { margin-top: 0; }
+  .vp-table--stack .vp-times--row { white-space: normal; }
+  .vp-roster-wrap { max-height: 70vh; }
+  .vp-tl__key { order: 9; flex-basis: 100%; display: block; line-height: 1.8; }
+}
