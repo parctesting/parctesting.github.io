@@ -548,10 +548,12 @@
    * every 2.5 seconds; schedule.list is answered by the Worker too, from one shared answer cut down for
    * this person by the script's own code. Every change (MOVE, SET, check-in, rooms...) still goes
    * straight to the script. If the connection drops or the Worker does not answer within 8 seconds, the
-   * screen asks the script as before, and reconnects in the background.
+   * screen asks the script as before, and reconnects in the background. When the Worker says 'wait' (it
+   * has no answer for that view yet and the script is building one), the screen waits up to 30 seconds:
+   * asking the script itself would take as long and add to its load (2026-12-21, 30-screen test).
    */
   var PUSH = (main.getAttribute('data-push') || '').trim();
-  var push = { ws: null, ready: false, key: '', wait: {}, seq: 0, retry: 0, timer: null };
+  var push = { ws: null, ready: false, key: '', wait: {}, tmr: {}, seq: 0, retry: 0, timer: null };
   function pushConnect() {
     if (!PUSH || DEMO || !token || typeof WebSocket === 'undefined') return;
     var key = token + '|' + (viewAs || '');
@@ -572,7 +574,8 @@
         if (me && ((!$('panel-session').hidden) || tkMain() || saOn())) pulseRefresh();
       }
       else if (m.t === 'auth') { push.ready = false; push.key = 'refused'; }   // the script decides on its next answer; polling carries on
-      else if (m.t === 'list') { var w = push.wait[m.id]; if (w) { delete push.wait[m.id]; w(m.res); } }
+      else if (m.t === 'list') { var w = push.wait[m.id]; if (w) { delete push.wait[m.id]; clearTimeout(push.tmr[m.id]); delete push.tmr[m.id]; w(m.res); } }
+      else if (m.t === 'wait' && push.wait[m.id]) { clearTimeout(push.tmr[m.id]); push.tmr[m.id] = setTimeout(pushGiveUp.bind(null, m.id), 30000); }
       else if (m.t === 'pulse') pulseGot(m, true);
     };
     ws.onclose = function () {
@@ -594,16 +597,17 @@
     push.ws = null; push.ready = false; push.key = ''; pushFailWaits();
     if (ws) { try { ws.close(); } catch (e) {} }
   }
-  function pushFailWaits() { Object.keys(push.wait).forEach(function (id) { var w = push.wait[id]; delete push.wait[id]; w(null); }); }
+  function pushFailWaits() { Object.keys(push.wait).forEach(pushGiveUp); }
+  function pushGiveUp(id) { var w = push.wait[id]; clearTimeout(push.tmr[id]); delete push.tmr[id]; if (w) { delete push.wait[id]; w(null); } }
   /** schedule.list from the push Worker when connected, else (or if it does not answer) from the script. */
   function scheduleCall(data) {
     if (!push.ready || !push.ws) return call('schedule.list', data);
     var id = ++push.seq, sent = Date.now();
     return new Promise(function (ok) {
       push.wait[id] = ok;
-      setTimeout(function () { if (push.wait[id]) { delete push.wait[id]; ok(null); } }, 8000);
+      push.tmr[id] = setTimeout(pushGiveUp.bind(null, id), 8000);
       try { push.ws.send(JSON.stringify({ t: 'get', id: id, from: data.from, to: data.to, rd: data.roomsDate, slot: data.slot })); }
-      catch (e) { delete push.wait[id]; ok(null); }
+      catch (e) { pushGiveUp(id); }
     }).then(function (res) {
       if (!res || res.ok === false) return call('schedule.list', data);
       if (res.serverNow) noteServerTime(res.serverNow, sent, Date.now());
