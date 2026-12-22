@@ -832,12 +832,22 @@
     return { call: v.call, name: v.name, role: v.role, status: v.status, vecs: v.vecs, tz: v.tz,
       phone: v.phone, email: v.email, telegram: v.telegram, mobile: v.phone, home: '', hoip: '' };
   }
-  /* Demo Room Status Bar: same rules as roomsFor_ and roomWhere_ in Code.gs. */
+  /* Demo Room Status Bar: same rules as roomsFor_, roomSetups_ and roomWhere_ in Code.gs. */
+  // A room's on and task are its standing setup (owner, 2026-12-22): the newest rooms.set for that room in
+  // any session on any day, until someone changes it. READY, NOT READY, HELP and effects stay per session.
+  function demoSetups(db) {
+    var best = {};
+    Object.keys(db.rooms || {}).forEach(function (k) {
+      var x = db.rooms[k], id = k.split('|')[2], t = x && x.at ? Date.parse(x.at) || 0 : -1;
+      if (t >= 0 && (!best[id] || t >= best[id].t)) best[id] = { t: t, x: x };
+    });
+    return best;
+  }
   function demoRooms(db, date, slot) {
-    var saved = db.rooms || {};
+    var saved = db.rooms || {}, setups = demoSetups(db);
     return ['WR', 'R0', 'R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R8', 'R9', 'R10'].map(function (id) {
-      var x = saved[date + '|' + slot + '|' + id], task = x ? x.task || '' : '';
-      var on = x ? !!x.on && (id === 'WR' || !!task) : id === 'WR';
+      var x = saved[date + '|' + slot + '|' + id], st = setups[id] && setups[id].x, task = st ? st.task || '' : '';
+      var on = st ? !!st.on && (id === 'WR' || !!task) : id === 'WR';
       var ready = !!(x && x.ready);   // no task needed (2026-12-15)
       if (ready) ready = !db.bookings.some(function (b) { var w = demoWhere(db, b); return w && w.room === id && new Date(w.at) >= new Date(x.readyAt); });
       var nr = !!(x && x.notReady);
@@ -1020,7 +1030,7 @@
       var on0 = d.on === undefined ? (task ? true : rr.on) : !!d.on;
       if (d.room !== 'WR' && !task) on0 = false;   // no task = off
       var old0 = db.rooms[d.date + '|' + d.slot + '|' + d.room] || {}, keep0 = !!old0.ready && (d.on === undefined || on0) &&
-        !((old0.task === 'Testing' || old0.task === 'Tech Support') && task !== 'Testing' && task !== 'Tech Support');
+        !((rr.task === 'Testing' || rr.task === 'Tech Support') && task !== 'Testing' && task !== 'Tech Support');
       db.rooms[d.date + '|' + d.slot + '|' + d.room] = { on: on0, task: task, by: me.call, at: new Date().toISOString(),
         ready: keep0, readyBy: keep0 ? old0.readyBy : '', readyAt: keep0 ? old0.readyAt : '',
         notReady: on0 && !!old0.notReady, notReadyWhy: old0.notReadyWhy, notReadyBy: old0.notReadyBy, notReadyAt: old0.notReadyAt,
@@ -1103,8 +1113,7 @@
       if (!demoCanMove(db, d.date, d.slot)) throw new Error('Only Admin and up, or a VE whose task is ZOOM, ADMN or ASET, moves applicants.');
       if (!d.bookingId) throw new Error('Load an applicant first.');
       (db.roomlog = db.roomlog || []).push({ at: new Date().toISOString(), bookingId: d.bookingId, room: d.room || '', by: me.call });
-      demoClearReady(db, d.date, d.slot, d.room);
-      if (d.room) { db.rooms = db.rooms || {}; var k0 = d.date + '|' + d.slot + '|' + d.room, cur0 = demoRooms(db, d.date, d.slot).filter(function (x) { return x.room === d.room; })[0]; if (!cur0.on) db.rooms[k0] = { on: true, task: cur0.task }; }
+      demoClearReady(db, d.date, d.slot, d.room);   // nothing else is saved for the room, as in Code.gs roomsMove_
       demoSave(db); return { ok: true };
     }
     if (action === 'exam.assign') {
@@ -3160,12 +3169,23 @@
     var hide = $('vp-sched-hide').checked, body = $('vp-sched-list');
     var cur = el.date.value + '|' + el.slot.value;
     var rows = bookings.filter(function (b) { return !(hide && finished(b)); });
-    // A pulled-in applicant (2026-12-21) sorts with the session it was pulled into, not by its booked time,
-    // so the session keeps one heading.
-    var gStart = {};
-    rows.forEach(function (b) { var k = b.date + '|' + b.session; if (!b.pulled && (!gStart[k] || b.start < gStart[k])) gStart[k] = b.start; });
-    var gKey = function (b) { return (gStart[b.date + '|' + b.session] || b.start) + '|' + b.date + '|' + b.session; };
-    rows.sort(function (a, c) { var ga = gKey(a), gc = gKey(c); return ga !== gc ? (ga < gc ? -1 : 1) : a.start < c.start ? -1 : a.start > c.start ? 1 : 0; });
+    // Time order, with a new heading wherever the session changes, as before 2026-12-21. (The 2026-12-21
+    // grouping put every row of a session together at its earliest time: on 2026-12-22 a 2:30 PM Special
+    // was listed with the 9:30 AM Specials, right after GM.) A pulled-in applicant (2026-12-21) sorts with
+    // the session it was pulled into: beside that session's latest booking at or before the pull, else its
+    // first booking, else at the time of the pull, so it never starts a heading of its own.
+    var tOf = function (s) { var t = Date.parse(s); return isNaN(t) ? 0 : t; };
+    var own = {};
+    rows.forEach(function (b) { if (!b.pulled) (own[b.date + '|' + b.session] = own[b.date + '|' + b.session] || []).push(tOf(b.start)); });
+    rows = rows.map(function (b) {   // each row with its sort time (a rescheduled row can share its booking's id)
+      if (!b.pulled) return { b: b, w: tOf(b.start) };
+      var l = (own[b.date + '|' + b.session] || []).slice().sort(function (x, y) { return x - y; }), at = tOf(b.pulled.at) || Date.now(), pick = null;
+      l.forEach(function (t) { if (t <= at) pick = t; });
+      return { b: b, w: pick !== null ? pick : l.length ? l[0] : at };
+    }).sort(function (x, y) {
+      var a = x.b, c = y.b, ka = a.date + '|' + a.session, kc = c.date + '|' + c.session;
+      return x.w !== y.w ? x.w - y.w : (a.pulled ? 1 : 0) - (c.pulled ? 1 : 0) || (ka < kc ? -1 : ka > kc ? 1 : 0) || tOf(a.start) - tOf(c.start);
+    }).map(function (x) { return x.b; });
     var keepScroll = schedWrap.scrollTop;
     if (!rows.length) {
       body.innerHTML = '<tr><td colspan="7"><p class="vp-empty">' + (bookings.length ? 'Every applicant here is finished.' : 'No applicants booked ' + (weekOpen ? 'this week' : 'for ' + esc(dayLabel(el.date.value, true))) + '.') + '</p></td></tr>';
