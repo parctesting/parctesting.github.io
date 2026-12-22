@@ -5327,7 +5327,8 @@
    * Function vs. room task (owner, 2026-12-17): when My room's task does not fit My session function,
    * the VE TASK pane flashes slowly until it does. A Testing room takes READ, RECD, AUTH, TIME, LINK,
    * VELP and DRAW only; an Observation, Tech Support or Setup room takes ADMN, ASET, ZOOM and VELP only.
-   * A room with no task (and WR) is not checked.
+   * A room with no task (and WR) is not checked. Admin and up are not warned (owner, 2026-12-21): they may
+   * act as Admin in any session, whatever their session function.
    */
   var TASK_FUNCS = {
     'Testing': ['READ', 'RECD', 'AUTH', 'TIME', 'LINK', 'VELP', 'DRAW'],
@@ -5338,7 +5339,7 @@
     var rm = el.myRoom.value, room = /^RM\d{1,2}$/.test(rm || '') ? 'R' + rm.slice(2) : '';
     var r = room ? (rooms || []).filter(function (x) { return x.room === room; })[0] : null;
     var task = r && (r.on || r.task) ? r.task : '', ok = TASK_FUNCS[task], fs = funcList(myPick.get());
-    var bad = !!(me && ok && fs.length && fs.some(function (f) { return ok.indexOf(f) < 0; }));
+    var bad = !!(me && !adminFree() && ok && fs.length && fs.some(function (f) { return ok.indexOf(f) < 0; }));
     box.classList.toggle('is-taskwrong', bad);
     w.hidden = !bad;
     if (bad) w.textContent = room + ' is set to ' + task + ': My session function should be ' + ok.join(', ') + ' only.';
