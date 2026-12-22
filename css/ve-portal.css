@@ -435,9 +435,19 @@
 
 /* ======================= Team Lead ========================================= */
 .vp-crewcard { margin-bottom: var(--sp-4); border-top: 3px solid var(--au-blue-ink); }
-.vp-svs__tools { display: flex; gap: var(--sp-2); align-items: center; }
-.vp-addve { display: flex; gap: var(--sp-2); }
+.vp-svs__tools { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; max-width: 100%; }
+.vp-addve { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; max-width: 100%; }
 .vp-addve .dash-input { width: 12rem; font-family: var(--font-mono); }
+.vp-addve .vp-addve__call { width: 9rem; }
+.vp-addve .vp-addve__call[aria-invalid="true"] { border-color: #dc2626; box-shadow: 0 0 0 1px #dc2626; }
+.vp-addve .vp-addve__plus { min-width: 2.75rem; font-weight: 700; font-size: 1.15em; }
+/* Phones (owner, 2026-12-21): the CALLSIGN line ran off the screen. The boxes share the width and the
+   forms wrap, so nothing goes past the right edge. */
+@media (max-width: 40rem) {
+  .vp-svs__tools, .vp-svs__tools > .vp-addve { width: 100%; }
+  .vp-addve .dash-input, .vp-addve .vp-addve__call { width: auto; flex: 1 1 7rem; min-width: 0; }
+  .vp-addve .vp-addve__slot { flex: 0 1 auto; }
+}
 /* (.vp-quiet: the unlabelled /needves button, removed 2026-12-07.) */
 .vp-crew__add { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; margin-top: var(--sp-2); }
 .vp-crew__add .dash-input { flex: 1 1 8rem; width: auto; }
@@ -1461,3 +1471,6 @@ html.vp-scroll-hold { overflow: hidden; }
   .vp-roster-wrap { max-height: 70vh; }
   .vp-tl__key { order: 9; flex-basis: 100%; display: block; line-height: 1.8; }
 }
+/* Pull In (2026-12-21): an applicant pulled into the session running now. The buttons sit under the name. */
+.vp-roster td[data-label="Applicant"] .vp-sub.vp-pulled { font-weight: 600; }
+.vp-roster td[data-label="Applicant"] .vp-pull-btn { min-height: 0; padding: .15rem .5rem; margin-top: .2rem; font-size: .8rem; font-weight: 600; white-space: nowrap; }

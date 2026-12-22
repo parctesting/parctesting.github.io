@@ -930,6 +930,9 @@
         (svs[x.date + '|' + x.slot] = svs[x.date + '|' + x.slot] || []).push({ call: x.call, name: mv ? mv.name : '', room: x.room || '', func: x.func || '', checkin: x.checkin || '' });
       });
       return { ok: true, sessionVes: svs, stopped: (db.stops || {})[me.call] || null, stops: rank(me.role) >= 2 ? db.stops || {} : undefined, rooms: d.slot ? demoRooms(db, d.roomsDate || from, d.slot) : undefined, bookings: list.map(function (b) {
+        var pl = (db.pulls || []).filter(function (x) { return x.bookingId === b.id && x.date === b.date; }).pop();
+        b.bookedSession = b.session; b.pulled = null;
+        if (pl && pl.to && pl.to !== b.session) { b.pulled = { from: b.session, by: pl.by, name: pl.byName, at: pl.at }; b.session = pl.to; }
         b.where = demoWhere(db, b);
         if (!lead) {   // Team Lead and up (a VE: exam.ids on Load, or the PIN of an applicant in their own room)
           var mySv = db.sessionVes.filter(function (x) { return x.date === b.date && vSlot(x.slot) === vSlot(b.session) && x.call === me.call && !x.absent; })[0];
@@ -1026,11 +1029,18 @@
       demoSave(db); return { ok: true, rooms: demoRooms(db, d.date, d.slot) };
     }
     if (action === 'rooms.ready') {
-      if (!roomBoss()) {   // a toggle for the VE checked in to that room (2026-12-15)
+      if (!roomBoss() && !(d.ready && can('lead'))) {   // a toggle for the VE checked in to that room (2026-12-15); Team Lead and up mark any room READY (2026-12-21)
         var sv0 = db.sessionVes.filter(function (x) { return x.date === d.date && vSlot(x.slot) === vSlot(d.slot) && x.call === me.call && !x.absent; }).pop();
         var mine0 = sv0 && /^RM\d{1,2}$/.test(sv0.room || '') ? 'R' + sv0.room.slice(2) : '';
         if (mine0 !== d.room) throw new Error('Check in to ' + d.room.replace('R', 'RM') + ' first: READY is for the room you are assigned to.');
       }
+      // READY clears the room (owner, 2026-12-21), as Code.gs roomsReady_ does.
+      var clr = d.ready && Array.isArray(d.clear) ? d.clear.slice(0, 20) : [];
+      var outIds = clr.map(function (c) { return c.id; }).filter(function (id) {
+        var bk = db.bookings.filter(function (b) { return b.id === id; })[0], w = bk && demoWhere(db, bk); return !!(w && w.room === d.room); });
+      var going1 = db.results.filter(function (x) { return outIds.indexOf(x.bookingId) >= 0 && x.status === 'In progress' && !x.forcedBy && (!x.run || x.run.since); });
+      if (going1.length) throw new Error(going1.map(function (x) { return x.applicant; }).join(', ') + (going1.length > 1 ? ' have' : ' has') + ' an exam timer running in ' + d.room + '. Stop it and send the result first.');
+      outIds.forEach(function (id) { (db.roomlog = db.roomlog || []).push({ at: new Date().toISOString(), bookingId: id, room: '', by: me.call }); });
       var cur1 = demoRooms(db, d.date, d.slot).filter(function (x) { return x.room === d.room; })[0];
       db.rooms = db.rooms || {};
       var k1 = d.date + '|' + d.slot + '|' + d.room, x1 = db.rooms[k1] || { on: cur1.on, task: cur1.task };
@@ -1082,6 +1092,12 @@
       if (d.on) { x2.ready = false; x2.readyBy = ''; x2.notReady = true; x2.notReadyWhy = why2; x2.notReadyBy = me.call; x2.notReadyAt = new Date().toISOString(); }
       else { x2.notReady = false; x2.notReadyWhy = ''; x2.notReadyBy = ''; x2.notReadyAt = ''; }
       db.rooms[k2] = x2; demoSave(db); return { ok: true, rooms: demoRooms(db, d.date, d.slot) };
+    }
+    if (action === 'applicant.pull') {   // Pull In (2026-12-21), as Code.gs pull_ does
+      if (!can('lead') && !demoCanMove(db, d.date, d.slot)) throw new Error('Only Team Lead and up, or a VE whose task is ZOOM, ADMN or ASET, pulls an applicant into a session.');
+      if (d.date !== centralDate()) throw new Error('Pull In is for today\'s applicants only.');
+      (db.pulls = db.pulls || []).push({ at: new Date().toISOString(), date: d.date, bookingId: d.bookingId, applicant: d.applicant || '', from: d.from || '', to: d.to, by: me.call, byName: me.name });
+      demoSave(db); return { ok: true };
     }
     if (action === 'rooms.move') {
       if (!demoCanMove(db, d.date, d.slot)) throw new Error('Only Admin and up, or a VE whose task is ZOOM, ADMN or ASET, moves applicants.');
@@ -3143,8 +3159,13 @@
     try { asetRender(); } catch (e) { if (window.console) console.error('asetRender', e); }
     var hide = $('vp-sched-hide').checked, body = $('vp-sched-list');
     var cur = el.date.value + '|' + el.slot.value;
-    var rows = bookings.filter(function (b) { return !(hide && finished(b)); })
-      .sort(function (a, c) { return a.start < c.start ? -1 : 1; });
+    var rows = bookings.filter(function (b) { return !(hide && finished(b)); });
+    // A pulled-in applicant (2026-12-21) sorts with the session it was pulled into, not by its booked time,
+    // so the session keeps one heading.
+    var gStart = {};
+    rows.forEach(function (b) { var k = b.date + '|' + b.session; if (!b.pulled && (!gStart[k] || b.start < gStart[k])) gStart[k] = b.start; });
+    var gKey = function (b) { return (gStart[b.date + '|' + b.session] || b.start) + '|' + b.date + '|' + b.session; };
+    rows.sort(function (a, c) { var ga = gKey(a), gc = gKey(c); return ga !== gc ? (ga < gc ? -1 : 1) : a.start < c.start ? -1 : a.start > c.start ? 1 : 0; });
     var keepScroll = schedWrap.scrollTop;
     if (!rows.length) {
       body.innerHTML = '<tr><td colspan="7"><p class="vp-empty">' + (bookings.length ? 'Every applicant here is finished.' : 'No applicants booked ' + (weekOpen ? 'this week' : 'for ' + esc(dayLabel(el.date.value, true))) + '.') + '</p></td></tr>';
@@ -3215,6 +3236,12 @@
       var btns = b.status === 'Pending' ? '' :
         '<button type="button" class="btn" data-load="' + esc(b.id) + '"' + (nextEx ? ' data-exam="' + esc(nextEx) + '"' : '') + '>' + (mine ? 'Loaded' : 'Load') + '</button>';
       if (canSetup && b.status !== 'Pending') btns += ' <button type="button" class="btn vp-su-btn' + (inSetup ? ' is-on' : '') + '" data-setup="' + esc(b.id) + '" title="Pre-Load: set ' + esc(shownName) + ' up in the Setup pane">Setup</button>';
+      // Pull In / Return sit under the name, so the Actions column is no wider than before (2026-12-21).
+      var pTo = pullTo(b), pullLine = '';
+      if (pTo) pullLine = '<span class="vp-sub vp-pull-line"><button type="button" class="btn vp-pull-btn" data-pull="' + esc(b.id) + '" title="Pull ' + esc(shownName) + ' into ' + esc(pTo) + ' for today: listed there, counted in its rooms, and the result posts to its chat">Pull Into ' + esc(pTo) + '</button></span>';
+      if (b.pulled) pullLine = '<span class="vp-sub vp-pulled">Pulled in from ' + esc(b.pulled.from) + ' by ' + esc(b.pulled.by) + (b.pulled.at ? ' ' + esc(centralClock(b.pulled.at)) : '') +
+        (canReturn(b) ? ' <button type="button" class="btn vp-pull-btn" data-unpull="' + esc(b.id) + '" title="Put ' + esc(shownName) + ' back under ' + esc(b.pulled.from) + ', the booked session">Return to ' + esc(b.pulled.from) + '</button>' : '') + '</span>' +
+        (pTo ? pullLine : '');
       var where = [su && su.data.city || b.city, [su && su.data.state || b.state, su && su.data.zip || b.zip].filter(Boolean).join(' ')].filter(Boolean).join(', ');
       html += '<tr class="' + (mine ? 'is-current' : '') + (finished(b) ? ' is-done' : '') + (k === cur ? ' in-current' : '') + (inSetup ? ' is-setup' : '') + '">' +
         '<td data-label="Time"><span class="vp-time' + (ts ? ' vp-time--' + ts : '') + '">' + esc(centralClock(b.start)) + '</span>' +
@@ -3224,6 +3251,7 @@
         // The name as it was; it still opens the session's VEs when clicked.
         '<td data-label="Applicant"><span class="vp-name vp-name--pick" role="button" tabindex="0" data-manifest="' + esc(k) + '" title="VEs on this applicant">' + esc(shownName) + '</span> ' + (isYouth(suAge) ? '<span class="vp-youth">YOUTH</span>' : '') +
           (b.replacement ? ' <span class="vp-repltag">REPLACEMENT</span>' : '') +
+          pullLine +
           (b.status === 'In progress' ? ' <span class="vp-mini-status">' + esc(b.ve === (me && me.call) ? 'you' : b.ve) + '</span>' : '') +
           // Booked on Calendly under another name than ExamTools has (owner, 2026-12-09).
           (b.bookedAs ? '<span class="vp-sub vp-booked">Booked as ' + esc(b.bookedAs) + '</span>' : '') +
@@ -3417,6 +3445,12 @@
   $('vp-sched-list').addEventListener('click', function (e) {
     var nb = e.target.closest('[data-notes]');
     if (nb) { openNotes(bookings.filter(function (x) { return x.id === nb.getAttribute('data-notes'); })[0]); return; }
+    var pb = e.target.closest('[data-pull]'), ub = e.target.closest('[data-unpull]');
+    if (pb || ub) {
+      var pbk = bookings.filter(function (x) { return x.id === (pb ? pb.getAttribute('data-pull') : ub.getAttribute('data-unpull')); })[0];
+      if (pbk) (pb ? pullAsk : returnAsk)(pbk);
+      return;
+    }
     var btn = e.target.closest('[data-load]'); if (!btn) return;
     var b = bookings.filter(function (x) { return x.id === btn.getAttribute('data-load'); })[0]; if (!b) return;
     var examCode = btn.getAttribute('data-exam');
@@ -3429,9 +3463,82 @@
     // every load). The applicant comes in loaded, not started; Start exam… in Exam Details checks
     // eligibility and allows the start. The warnings above still ask first.
     var go = function () { loadBooking(b, examCode || null, { mode: 'review' }); };
+    // Booked in another session today (owner, 2026-12-21): pull them into this one, or load them in theirs.
+    var pTo = pullTo(b);
+    if (pTo) {
+      var pFrom = b.bookedSession || b.session;
+      checks.push('<p>' + pullBooked(b) + ' Pull Into ' + esc(pTo) +
+        ' lists them under ' + esc(pTo) + ' for today, counts them in its rooms, and posts the result to the ' + esc(pTo) + ' chat; the booking is not changed. ' +
+        'Load in ' + esc(pFrom) + ' moves your screen to ' + esc(pFrom) + ' instead.</p>');
+      ask('Load ' + b.name + '?', checks.join(''), 'Pull Into ' + pTo + ' and Load', false, 'Load in ' + pFrom).then(function (ch) {
+        if (ch === 'alt') { go(); return; }
+        if (!ch) return;
+        pullSend(b, pTo).then(function () { go(); pullSay('✓ ' + b.name + ' pulled into ' + pTo + ' from ' + pFrom + ' and loaded', 'ok'); },
+          function (err) { pullSay(err.message, 'error'); });
+      });
+      return;
+    }
     if (!checks.length) { go(); return; }
     ask('Load ' + b.name + '?', checks.join(''), 'Continue').then(function (ok) { if (ok) go(); });
   });
+
+  /*
+   * Pull In (owner, 2026-12-21): an applicant who comes early or late is pulled into the session shown,
+   * so nobody changes session. For that day they list under it, count in its rooms, and the result posts
+   * to its chat; Return puts them back under the booked session. The booking itself is not changed.
+   * Team Lead and up, or the MOVE rule (Admin and up, or a VE whose task is ZOOM, ADMN or ASET); Code.gs
+   * pull_ enforces it.
+   */
+  function pullAllowed() { return !!me && (can('lead') || canMoveHere()); }
+  /** The session to pull this applicant into (the session shown, today), or ''. */
+  function pullTo(b) {
+    var cur = el.slot.value, today = centralDate();
+    if (!b || !cur || b.date !== today || el.date.value !== today || !pullAllowed()) return '';
+    if (b.replacement || b.status === 'Pending' || b.status === 'Rescheduled' || pullShut(b)) return '';
+    return vSlot(b.session) === vSlot(cur) ? '' : cur;
+  }
+  // Only a finished exam (Done) or a disposition (Closed) stops Pull In: a late arrival may well have been
+  // SET as No Show in Setup earlier in the day.
+  function pullShut(b) { return b.status === 'Done' || b.status === 'Closed'; }
+  function canReturn(b) { return !!(b && b.pulled && b.date === centralDate() && !pullShut(b) && pullAllowed()); }
+  function pullSay(msg, kind) { say($('vp-sched-status') || el.status, msg, kind); }
+  /** "is booked in WN · Very Late Night at 11:00 PM", and where they were pulled to, if anywhere. */
+  function pullBooked(b) {
+    var from = b.bookedSession || b.session;
+    return esc(b.name) + ' is booked in ' + esc(sessionLabel(from)) + ' at ' + esc(centralClock(b.start)) +
+      (b.pulled ? ' and was pulled into ' + esc(b.session) + ' by ' + esc(b.pulled.by) : '') + '.';
+  }
+  /** Sends the pull (to the booked session = Return) and shows it at once; the list refreshes after. */
+  function pullSend(b, to) {
+    var from = b.bookedSession || b.session;
+    return call('applicant.pull', { bookingId: b.id, applicant: b.name, date: b.date, slot: el.slot.value, from: from, to: to }).then(function () {
+      b.bookedSession = from; b.session = to;
+      b.pulled = to === from ? null : { from: from, by: me.call, name: me.name, at: new Date().toISOString() };
+      renderSchedule(); try { renderRooms(); } catch (e) {}
+      loadSchedule();
+    });
+  }
+  function pullAsk(b) {
+    var to = pullTo(b); if (!to) return;
+    var from = b.bookedSession || b.session;
+    ask('Pull ' + b.name + ' Into ' + to,
+      '<p>' + pullBooked(b) + '</p>' +
+      '<p>Pulled into ' + esc(sessionLabel(to)) + ', this applicant is listed under ' + esc(to) + ' for today, counts in its rooms, and the result posts to the ' +
+      esc(to) + ' chat. The booking itself is not changed. Return to ' + esc(from) + ' undoes it.</p>', 'Pull Into ' + to).then(function (ok) {
+      if (!ok) return;
+      pullSend(b, to).then(function () { pullSay('✓ ' + b.name + ' pulled into ' + to + ' from ' + from, 'ok'); }, function (err) { pullSay(err.message, 'error'); });
+    });
+  }
+  function returnAsk(b) {
+    if (!canReturn(b)) return;
+    var from = b.pulled.from, cur = b.session;
+    ask('Return ' + b.name + ' to ' + from,
+      '<p>' + esc(b.name) + ' goes back under ' + esc(sessionLabel(from)) + ', the booked session: listed there, counted in its rooms, and the result posts to the ' +
+      esc(from) + ' chat.</p>', 'Return to ' + from).then(function (ok) {
+      if (!ok) return;
+      pullSend(b, from).then(function () { pullSay('✓ ' + b.name + ' returned to ' + from + ' from ' + cur, 'ok'); }, function (err) { pullSay(err.message, 'error'); });
+    });
+  }
 
   /* ======================================== Main Room Setup (Pre-Load) */
   // Team Lead and up, in the Main Room layout: Setup on a row brings the applicant
@@ -3593,12 +3700,16 @@
     if (asetOn()) { asetSu = b.id; asetPlaceSetup(); }
     $('vp-su-empty').hidden = true; $('vp-su-form').hidden = false;
     suFill(b); suWas(); renderSchedule();
-    if (asetOn()) asetScrollTo(b.id);
+    // Overlord Layout (owner, 2026-12-21): Setup is already on screen beside Session Applicants, so choosing
+    // Setup only fills it; nothing scrolls, neither the page nor ASET (each pick used to nudge the page).
+    var still = olStill();
+    if (asetOn() && !still) asetScrollTo(b.id);
     if (!quiet) {
-      $('vp-setup').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      if (!still) $('vp-setup').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       logEvent('setup', 'Opened Setup', b.name + ' · ' + sessionLabel(b.session) + ' ' + centralClock(b.start));
     }
   }
+  function olStill() { return !!work && work.getAttribute('data-layout') === 'main' && work.getAttribute('data-screen') === 'ol'; }   // the Overlord Layout
   function suClose() {
     suOpen = null; ws.suId = null; saveWs();
     if (asetSu) { asetSu = null; asetSuShow(false); try { asetRender(); } catch (e) {} }   // with ASET on, Close also folds it away
@@ -4202,7 +4313,10 @@
     var r = rooms.filter(function (x) { return x.room === mine; })[0];
     var ready = !!(r && roomReady(r, occ[mine]));
     // A toggle (owner, 2026-12-15): usable whenever you are checked in to a room; press again to turn it off.
-    var canReady = !!(r && (ready || !(occ[mine] || []).length));
+    // READY clears the room (owner, 2026-12-21): with applicants still listed it asks, then takes them out;
+    // only an exam timer running in the room keeps it from being pressed.
+    var inRoom = occ[mine] || [], going = inRoom.filter(examRunning);
+    var canReady = !!(r && (ready || !going.length));
     btn.textContent = ready ? 'READY ' + mine + ' ✓' : 'READY ' + (mine || '');
     setToggle(btn, ready);
     btn.disabled = !canReady;
@@ -4210,7 +4324,9 @@
     btn.title = ready ? mine + ' is READY (' + (r.readyBy || '') + '). Press again to turn READY off.'
       : !r ? 'Choose your room in My room.'
       : r.notReady ? mine + ' is NOT READY (' + (r.notReadyWhy || '') + '). Press READY when the room is back.'
-      : (occ[mine] || []).length ? mine + ' has an applicant in it.' : 'Mark ' + mine + ' READY for an applicant. Press again to turn it off.';
+      : going.length ? going.map(roomName).join(', ') + (going.length > 1 ? ' have' : ' has') + ' an exam timer running in ' + mine + '.'
+      : inRoom.length ? 'Mark ' + mine + ' READY: ' + inRoom.map(roomName).join(', ') + ' will be taken out of ' + mine + ' first.'
+      : 'Mark ' + mine + ' READY for an applicant. Press again to turn it off.';
     try { moveRender(); } catch (e) {}
     qsa('[data-fx="zip"]').forEach(function (n) { n.hidden = !can('fx.zip'); });         // Admin and up
     qsa('[data-fx="popcorn"]').forEach(function (n) { n.hidden = !can('fx.popcorn'); }); // Admin and up
@@ -4239,16 +4355,46 @@
       o.textContent = o.value ? o.value + (rr && roomReady(rr, occ[o.value]) ? ' · READY' : '') : 'Select';
     });
   }
-  function setReady(room, ready) {
+  function setReady(room, ready, clear) {
     var r = rooms.filter(function (x) { return x.room === room; })[0]; if (!r) return;
     var before = Object.assign({}, r); r.ready = ready; r.readyBy = ready ? me.call : '';
     if (ready) { r.notReady = false; r.notReadyWhy = ''; }
+    // Applicants still listed in the room go out with READY (owner, 2026-12-21); shown at once.
+    var out = (ready && clear || []).map(function (b) { var was = b.where; b.where = { room: '', at: new Date().toISOString() }; return { b: b, was: was }; });
     roomsTouched(); renderRooms();
-    roomsSend('rooms.ready', { date: el.date.value, slot: el.slot.value, room: room, ready: ready }).then(function (res) {
+    var data = { date: el.date.value, slot: el.slot.value, room: room, ready: ready };
+    if (out.length) data.clear = out.map(function (o) { return { id: o.b.id, name: o.b.name }; });
+    roomsSend('rooms.ready', data).then(function (res) {
       roomsTouched();
       if (res.rooms) { rooms = res.rooms; renderRooms(); }
-      say($('vp-checkin-status'), ready ? '✓ ' + room + ' is READY' : room + ' READY off', ready ? 'ok' : '');
-    }).catch(function (err) { Object.assign(r, before); renderRooms(); say($('vp-checkin-status'), err.message, 'error'); });
+      if (out.length) loadSchedule();
+      say($('vp-checkin-status'), ready ? '✓ ' + room + ' is READY' + (out.length ? '; ' + out.map(function (o) { return roomName(o.b); }).join(', ') + ' taken out of ' + room : '') : room + ' READY off', ready ? 'ok' : '');
+    }).catch(function (err) {
+      Object.assign(r, before); out.forEach(function (o) { o.b.where = o.was; }); renderRooms(); say($('vp-checkin-status'), err.message, 'error');
+    });
+  }
+  /** An exam timer running now (not paused, not stopped by a Team Lead). */
+  function examRunning(b) { return b.status === 'In progress' && !b.forced && !!(b.run && b.run.since); }
+  function roomName(b) { var s = suLatest(b); return (s && suName(s.data)) || b.name; }
+  /**
+   * READY clears the room (owner, 2026-12-21): someone finished outside the portal stayed listed in the
+   * room, and its VEs had no way to mark it READY. With anyone still listed, ask first; they are taken
+   * out of the room (exam records and Setup stay as they are). A running exam timer refuses it.
+   */
+  function readyAsk(room) {
+    var r = rooms.filter(function (x) { return x.room === room; })[0]; if (!r) return;
+    var people = roomOccupants()[room] || [], st = $('vp-checkin-status'), going = people.filter(examRunning);
+    if (going.length) { say(st, going.map(roomName).join(', ') + (going.length > 1 ? ' have' : ' has') + ' an exam timer running in ' + room + '. Stop it and send the result first.', 'error'); return; }
+    if (!people.length) { setReady(room, true); return; }
+    var state = function (b) {
+      if (b.status !== 'In progress') return 'No exam started in the portal.';
+      var secs = b.forced ? b.forced.secs : b.run ? b.run.acc : 0;
+      return b.forced ? 'Timer stopped by ' + b.forced.by + ' at ' + fmtDur(secs) + '; no result sent.' : secs > 0 ? 'Exam paused at ' + fmtDur(secs) + '; no result sent.' : 'Loaded; the exam was not started.';
+    };
+    ask('Mark ' + room + ' READY', '<p>Still listed in ' + room + ':</p><ul>' + people.map(function (b) {
+      return '<li><strong>' + esc(roomName(b)) + '</strong>: ' + esc(state(b)) + '</li>'; }).join('') + '</ul>' +
+      '<p>READY takes ' + (people.length > 1 ? 'them' : 'this applicant') + ' out of ' + room + ' and marks ' + room + ' READY. Exam records and Setup stay as they are.</p>',
+      'Mark READY').then(function (ok) { if (ok) setReady(room, true, people); });
   }
   /**
    * Who reads a HELP reason (owner, 2026-12-15): the VEs in that room, Team Lead and up, any VE in
@@ -4327,8 +4473,9 @@
   // READY is a toggle (owner, 2026-12-15): on, and press again for off.
   if ($('vp-ready')) $('vp-ready').addEventListener('click', function () {
     var room = myRoomId(); if (!room) return;
-    var r = rooms.filter(function (x) { return x.room === room; })[0], on = !(r && r.ready && !r.notReady);
-    ensureIn().then(function () { setReady(room, on); }).catch(function () {});
+    // Off only when READY is what the room shows; otherwise READY on, asking first if anyone is still listed.
+    var r = rooms.filter(function (x) { return x.room === room; })[0], shown = !!(r && roomReady(r, roomOccupants()[room]));
+    ensureIn().then(function () { if (shown) setReady(room, false); else readyAsk(room); }).catch(function () {});
   });
   function roomSet(room, change) {
     var r = rooms.filter(function (x) { return x.room === room; })[0]; if (!r) return;
@@ -4372,7 +4519,9 @@
     };
     var help = can('room.help') ? '<button type="button" role="menuitem" class="vp-menu-help" data-room-menu-help="' + (r.help ? '' : '1') + '">' +
       (r.help ? 'Clear HELP NEEDED (' + esc(r.helpBy || '') + ')' : '🚨 HELP NEEDED in ' + room) + '</button>' : '';
-    m.innerHTML = '<p class="vp-rooms-menu__h">' + room + '</p>' + help +
+    // Team Lead and up mark any room READY (owner, 2026-12-21); it asks first if anyone is still listed there.
+    var readyItem = can('lead') && !roomReady(r, roomOccupants()[room]) ? '<button type="button" role="menuitem" data-room-menu-ready>Mark ' + room + ' READY</button>' : '';
+    m.innerHTML = '<p class="vp-rooms-menu__h">' + room + '</p>' + help + readyItem +
       (admin ? opt('', 'No task', boss || room === 'R0') + opt('Observation', 'Observation', admin) + opt('Setup', 'Setup', true) +
         opt('Tech Support', 'Tech Support', true) + opt('Testing', 'Testing', true) + opt('Reserved', 'Reserved', true) + (boss ? opt('Available', 'Available', true) : '') : '') +
       (r.ready && boss ? '<button type="button" role="menuitem" data-room-menu-unready>Turn off READY</button>' : '') +
@@ -4428,6 +4577,7 @@
       m.hidden = true; return;
     }
     if (e.target.closest('[data-room-menu-unready]')) { setReady(room, false); m.hidden = true; return; }
+    if (e.target.closest('[data-room-menu-ready]')) { m.hidden = true; readyAsk(room); return; }
     if (e.target.closest('[data-room-menu-nrclear]')) { setNotReady(room, false, ''); m.hidden = true; return; }
     var hm = e.target.closest('[data-room-menu-help]');
     if (hm) { setHelp(room, !!hm.getAttribute('data-room-menu-help')); m.hidden = true; return; }
@@ -4710,7 +4860,7 @@
   $('vp-sched-list').addEventListener('click', function (e) {
     var btn = e.target.closest('[data-setup]'); if (!btn) return;
     var b = bookings.filter(function (x) { return x.id === btn.getAttribute('data-setup'); })[0]; if (!b) return;
-    if (suOpen && suOpen.id === b.id) { $('vp-setup').scrollIntoView({ block: 'nearest', behavior: 'smooth' }); return; }
+    if (suOpen && suOpen.id === b.id) { if (!olStill()) $('vp-setup').scrollIntoView({ block: 'nearest', behavior: 'smooth' }); return; }
     suPick(b);
   });
   }
@@ -5723,11 +5873,18 @@
   $('dash-help-close').addEventListener('click', function () { $('dash-help').close(); });
 
   var cDlg = $('vp-confirm'), cOk = $('vp-confirm-ok'), cCancel = $('vp-confirm-cancel'), cResolve = null;
-  function ask(title, html, okLabel, infoOnly) {
+  var cAlt = null;   // a third choice, made the first time one is asked for (2026-12-21); it answers 'alt'
+  function ask(title, html, okLabel, infoOnly, altLabel) {
     $('vp-confirm-h').textContent = title;
     $('vp-confirm-body').innerHTML = html;
     cOk.textContent = okLabel || 'Confirm';
     cCancel.hidden = !!infoOnly;
+    if (altLabel && !cAlt) {
+      cAlt = document.createElement('button'); cAlt.type = 'button'; cAlt.id = 'vp-confirm-alt'; cAlt.className = cCancel.className;
+      cCancel.parentNode.insertBefore(cAlt, cCancel);
+      cAlt.addEventListener('click', function () { cDlg.close(); if (cResolve) cResolve('alt'); cResolve = null; });
+    }
+    if (cAlt) { cAlt.hidden = !altLabel; cAlt.textContent = altLabel || ''; }
     cDlg.showModal();
     return new Promise(function (res) { cResolve = res; });
   }
@@ -6029,31 +6186,63 @@
     }).catch(function (err) { say($('vp-svs-status'), err.message, 'error'); });
   }
   /*
-   * Add VE (owner, 2026-12-21: renamed from /addve; adds and removals grouped). One or more call signs,
-   * by spaces or commas. Each goes to the server as before, one after another; the bot sends the ones
+   * Add VE (owner, 2026-12-21: renamed from /addve; adds and removals grouped). One call sign per box
+   * (owner, 2026-12-21: a comma list made it hard to tell what was meant); + adds another box, and Add VE
+   * sends every filled box. Each goes to the server as before, one after another; the bot sends the ones
    * for one session as one /addve, so the admin chat gets one message listing them all.
    */
+  var ADDVE_MAX = 20;
   (function () {
     var f = $('vp-addve-form'), b = f && f.querySelector('button[type="submit"]'), i = $('vp-addve');
     if (b) b.textContent = 'Add VE';
-    if (i) { i.maxLength = 160; i.placeholder = 'CALLSIGN, CALLSIGN'; }
-    var l = f && f.querySelector('label[for="vp-addve"]'); if (l) l.textContent = 'Add VEs who did not sign up: one or more call signs';
+    if (i) { i.maxLength = 10; i.placeholder = 'CALLSIGN'; i.classList.add('vp-addve__call'); }
+    var l = f && f.querySelector('label[for="vp-addve"]'); if (l) l.textContent = 'Add a VE who did not sign up: one call sign per box';
+    if (f && i && !$('vp-addve-plus')) {
+      var plus = document.createElement('button');
+      plus.type = 'button'; plus.id = 'vp-addve-plus'; plus.className = 'btn vp-addve__plus'; plus.textContent = '+';
+      plus.title = 'Add another call sign'; plus.setAttribute('aria-label', 'Add another call sign box');
+      i.parentNode.insertBefore(plus, i.nextSibling);   // new boxes go just before +
+      plus.addEventListener('click', function () {
+        if (addveBoxes().length >= ADDVE_MAX) { say($('vp-svs-status'), 'Add up to ' + ADDVE_MAX + ' VEs at a time.', 'error'); return; }
+        addveBox('').focus();
+      });
+    }
   })();
+  function addveBoxes() { return qsa('#vp-addve-form .vp-addve__call'); }
+  function addveBox(val) {
+    var n = document.createElement('input');
+    n.type = 'text'; n.className = 'dash-input vp-addve__call vp-addve__extra'; n.maxLength = 10; n.placeholder = 'CALLSIGN';
+    n.autocomplete = 'off'; n.spellcheck = false; n.setAttribute('aria-label', 'Another call sign to add'); n.value = val || '';
+    var plus = $('vp-addve-plus'); plus.parentNode.insertBefore(n, plus);
+    return n;
+  }
+  /** Back to one box, or one box for each call sign that still has to go. */
+  function addveReset(calls) {
+    qsa('#vp-addve-form .vp-addve__extra').forEach(function (n) { n.parentNode.removeChild(n); });
+    $('vp-addve').value = calls[0] || ''; $('vp-addve').removeAttribute('aria-invalid');
+    if ($('vp-addve-plus')) calls.slice(1).forEach(function (c) { addveBox(c); });
+  }
   $('vp-addve-form').addEventListener('submit', function (e) {
     e.preventDefault();
-    var st = $('vp-svs-status'), raw = $('vp-addve').value.trim().replace(/^\/?addve\s+/i, '');
+    var st = $('vp-svs-status'), boxes = addveBoxes().length ? addveBoxes() : [$('vp-addve')];
     // The session: the one chosen beside Add (the session running now unless changed), not the Board's filter.
     // The page in service before 2026-12-13 has no session list beside Add: it uses the Board's session.
     var pick = $('vp-addve-slot'), slot = pick ? pick.value : boardSession(), date = $('vp-board-date').value || centralDate();
     if (!slot) { say(st, pick ? 'Choose the session to add the VE to.' : 'Choose one session above first.', 'error'); (pick || $('vp-board-slot')).focus(); return; }
-    var words = raw.split(/[\s,;]+/).filter(Boolean);
-    var bad = words.filter(function (w) { return !/^[A-Za-z0-9]{1,2}[0-9][A-Za-z0-9]{1,4}$/.test(w); });
+    // Each box holds one call sign; a box typed with several (spaces or commas) still counts each one.
+    var words = [];
+    boxes.forEach(function (n) {
+      n.removeAttribute('aria-invalid');
+      n.value.trim().replace(/^\/?addve\s+/i, '').split(/[\s,;]+/).filter(Boolean).forEach(function (w) { words.push({ w: w, n: n }); });
+    });
+    var bad = words.filter(function (x) { return !/^[A-Za-z0-9]{1,2}[0-9][A-Za-z0-9]{1,4}$/.test(x.w); });
+    bad.forEach(function (x) { x.n.setAttribute('aria-invalid', 'true'); });
     if (!words.length || bad.length) {
-      say(st, bad.length ? 'Not a call sign: ' + bad.join(', ') + '.' : 'Type the call sign, for example KD0XAG. Several can go at once: KD0XAG, KD0XAH.', 'error');
-      $('vp-addve').focus(); return;
+      say(st, bad.length ? 'Not a call sign: ' + bad.map(function (x) { return x.w; }).join(', ') + '.' : 'Type the call sign, for example KD0XAG. Use + for another box.', 'error');
+      (bad.length ? bad[0].n : boxes[0]).focus(); return;
     }
-    var calls = words.map(function (w) { return w.toUpperCase(); }).filter(function (c, k, a) { return a.indexOf(c) === k; });
-    if (calls.length > 20) { say(st, 'Add up to 20 VEs at a time.', 'error'); return; }
+    var calls = words.map(function (x) { return x.w.toUpperCase(); }).filter(function (c, k, a) { return a.indexOf(c) === k; });
+    if (calls.length > ADDVE_MAX) { say(st, 'Add up to ' + ADDVE_MAX + ' VEs at a time.', 'error'); return; }
     var btn = $('vp-addve-form').querySelector('button[type="submit"]');
     btn.disabled = true; say(st, 'Sending Add VE for ' + calls.join(', ') + ' (' + slot + ')…');
     var sent = [], already = [], unknown = [], failed = [];
@@ -6065,7 +6254,7 @@
       });
     }, Promise.resolve()).then(function () {
       btn.disabled = false;
-      $('vp-addve').value = failed.map(function (x) { return x.c; }).join(', ');   // what did not go stays to try again
+      addveReset(failed.map(function (x) { return x.c; }));   // what did not go stays, one box each, to try again
       var msg = (sent.length ? (DEMO ? 'Demo: ' : '') + 'Sent Add VE for ' + sent.join(', ') + ' (' + slot + ') to the bot' +
           (sent.length > 1 ? '; it adds them in ExamTools together and reports in one message in the admin chat.' : '.') : '') +
         (already.length ? ' Already in the session here: ' + already.join(', ') + '.' : '') +
