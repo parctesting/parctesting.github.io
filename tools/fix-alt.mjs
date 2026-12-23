@@ -57,7 +57,7 @@ const ALT = {
     'Any thumbs down: [Applicant], please give us a moment. VEs, please connect on the bridge. ' +
     'The team will discuss and reach a unanimous decision to proceed or refer in person. No abstentions.',
   'Handiham_Logo.png': 'HandiHam logo',
-  'letter.png': 'Auburn University Amateur Radio Club K4RY call sign plate',
+  'letter.png': 'Auburn University Amateur Radio Club K4RY callsign plate',
   'PARC3.jpeg': 'PARC Radio & Technology club logo',
   'FB_LOGO.png': 'Facebook logo',
 };

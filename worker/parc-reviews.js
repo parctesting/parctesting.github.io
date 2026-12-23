@@ -32,10 +32,10 @@
  *
  * EDITING A PROFILE. Each profile gets an edit code when it is sent. The
  * volunteer is shown it once and their browser remembers it; this Worker keeps
- * only a hash. The code, not the call sign, is what proves a profile is yours:
- * everyone who can open the VE page can see everyone's call sign. A profile sent
+ * only a hash. The code, not the callsign, is what proves a profile is yours:
+ * everyone who can open the VE page can see everyone's callsign. A profile sent
  * before codes existed has none, and `tools/moderate-team.mjs reset-code <id>`
- * issues one to hand over. A call sign can hold only one profile, so sending a
+ * issues one to hand over. A callsign can hold only one profile, so sending a
  * second is refused with a pointer to editing. The duplicates that prompted all
  * this were one volunteer sending the form again to change a photo.
  *
@@ -125,7 +125,7 @@ function clean(s, max) {
    email is nearly always somebody trying to reach the team, and publishing it
    would put their contact details on a public page — the writer may well be a
    minor. The refusal says which one it found so it can be removed and resent.
-   Call signs are deliberately NOT blocked: on a ham radio site people sign with
+   Callsigns are deliberately NOT blocked: on a ham radio site people sign with
    them, and the form only advises against it. */
 const PHONE_RE = /\b\d{3}[-.\s]?\d{3}[-.\s]?\d{4}\b/;
 const EMAIL_RE = /[\w.+-]+@[\w-]+\.[\w.]+/;
@@ -248,7 +248,7 @@ async function retirePhoto(kv, id, ver) {
   if (old) await kv.put(key, old, { expirationTtl: 600 });
 }
 
-/** The profile, other than `exceptId`, already listed under this call sign. */
+/** The profile, other than `exceptId`, already listed under this callsign. */
 async function callsignTaken(kv, callsign, exceptId) {
   if (!callsign) return null;
   const all = await listByPrefix(kv, 'team:');

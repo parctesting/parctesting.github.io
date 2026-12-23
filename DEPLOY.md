@@ -273,11 +273,11 @@ the profile is sent, and that browser remembers it. On the VE page the volunteer
 chooses **Update my profile**, enters the code, and changes their name, call
 sign, role, bio or photo. The profile keeps its place on the team page.
 
-- **One profile per call sign.** Sending a second profile for a call sign that is
+- **One profile per callsign.** Sending a second profile for a callsign that is
   already listed is refused, with a pointer to Update instead. Duplicates came
   from volunteers sending the form again to change a photo.
-- **The code is what proves a profile is yours, not the call sign.** Everyone who
-  can open the VE page can see every call sign. The Worker stores only a hash of
+- **The code is what proves a profile is yours, not the callsign.** Everyone who
+  can open the VE page can see every callsign. The Worker stores only a hash of
   each code. Ten wrong codes from one address locks that address out for the
   day.
 - **Profiles sent before edit codes existed have no code.** Issue codes to all of

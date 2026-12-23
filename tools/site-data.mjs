@@ -246,7 +246,7 @@ export const PAGES = {
   },
   'pages/whatnext.html': {
     title: 'After Passing Your Ham Radio Exam',
-    desc: 'The steps after passing an amateur radio exam: paying the FCC application fee, receiving a call sign, and recommended first steps for new operators.',
+    desc: 'The steps after passing an amateur radio exam: paying the FCC application fee, receiving a callsign, and recommended first steps for new operators.',
     h1: 'After Passing Your Exam',
   },
   'pages/govshutdown.html': {
@@ -344,7 +344,7 @@ export const PAGES = {
   },
   'pages/Online_CSCE_605.html': {
     title: 'CSCE and FCC Form 605',
-    desc: 'What the CSCE you receive after passing means, how FCC Form 605 fits in, and what happens between your exam and your call sign.',
+    desc: 'What the CSCE you receive after passing means, how FCC Form 605 fits in, and what happens between your exam and your callsign.',
     h1: 'CSCE and FCC Form 605',
   },
   'pages/reviews.html': {

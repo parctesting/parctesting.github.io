@@ -397,7 +397,7 @@
 .vp-list[data-size="narrow"] .vp-mini-status { display: inline; }
 .vp-work[data-layout="time"] .vp-list[data-size="narrow"] .vp-roster-wrap { max-height: calc(100vh - 14rem); }
 .vp-work[data-layout="time"] .vp-list[data-size="narrow"] .vp-roster td[data-label="Applicant"] .vp-sub { display: none; }
-/* A booked-as name is kept even where the call sign and place are not: it tells the VEs the name differs. */
+/* A booked-as name is kept even where the callsign and place are not: it tells the VEs the name differs. */
 .vp-roster td[data-label="Applicant"] .vp-sub.vp-booked { font-style: italic; }
 .vp-work[data-layout="time"] .vp-list[data-size="narrow"] .vp-roster td[data-label="Applicant"] .vp-sub.vp-booked { display: block; }
 @media (max-width: 82rem) {
@@ -1456,7 +1456,7 @@ html.vp-scroll-hold { overflow: hidden; }
 
 /* ======================= Phones (owner, 2026-12-21: "check the phone more") =======================
    Stacked tables: a line's values wrap onto more lines in the value column instead of running past the
-   box (Status with the exam times, FRN · PIN, an applicant's call sign and city), and a session's heading
+   box (Status with the exam times, FRN · PIN, an applicant's callsign and city), and a session's heading
    bar runs the full width. Session Applicants shows more of the day before its own scrolling starts.
    The Team Lead key gets a line of its own under the heading and buttons, and reads as text. */
 @media (max-width: 40rem) {

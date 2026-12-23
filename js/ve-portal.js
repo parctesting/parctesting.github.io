@@ -1232,7 +1232,7 @@
       var nm = bk ? bk.name : d.name;
       var record = bk ? [
         ['Name', bk.name], ['Start Time', new Date(bk.start).toLocaleString('en-US', { timeZone: CENTRAL })], ['License', bk.exams.join(' + ')],
-        ['Call Sign', bk.callsign], ['FRN', bk.frn], ['PIN', bk.pin], ['Email', bk.email], ['Phone', bk.phone],
+        ['Callsign', bk.callsign], ['FRN', bk.frn], ['PIN', bk.pin], ['Email', bk.email], ['Phone', bk.phone],
         ['Street Address', '100 Sample St'], ['City', bk.city], ['State', bk.state], ['ZIP', '36801'],
         ['Date of Birth', bk.age ? (new Date().getFullYear() - bk.age) + '-04-15' : '1980-04-15'],
         ['How did you hear about us?', bk.sq ? sqText(bk.sq) : ''], ['Accommodations requested', ''],
@@ -1682,7 +1682,7 @@
   $('vp-signin-form').addEventListener('submit', function (e) {
     e.preventDefault();
     var c = $('vp-call').value.trim().toUpperCase(), p = $('vp-pin').value.trim();
-    if (!c || !p) { say($('vp-signin-status'), 'Enter your call sign and PIN.', 'error'); return; }
+    if (!c || !p) { say($('vp-signin-status'), 'Enter your callsign and PIN.', 'error'); return; }
     say($('vp-signin-status'), 'Signing in…');
     call('signin', { call: c, pin: p }).then(function (res) {
       token = res.token; me = res.user; viewAs = ''; store.del(SS, 'vp-viewas');
@@ -1744,7 +1744,7 @@
           '<option value="profile">VE Profile Changes</option><option value="sheet">Applicant Sheet Changes (Bot)</option></select></div>' +
         '<div class="vp-field"><label class="dash-label" for="vp-his-ve">By</label><select class="dash-input dash-select" id="vp-his-ve"><option value="">Everyone</option></select></div>' +
         '<div class="vp-field" style="flex:1 1 14rem"><label class="dash-label" for="vp-his-q">Search</label>' +
-          '<input class="dash-input" id="vp-his-q" type="search" placeholder="Applicant, call sign, note, change…" autocomplete="off"></div>' +
+          '<input class="dash-input" id="vp-his-q" type="search" placeholder="Applicant, callsign, note, change…" autocomplete="off"></div>' +
         '<div class="vp-toolbar__end"><span class="vp-sync" id="vp-his-sync" role="status" aria-live="polite"></span>' +
           '<button type="button" class="btn" id="vp-his-refresh">Refresh</button><button type="button" class="btn" id="vp-his-export">Export CSV</button></div>' +
       '</div>' +
@@ -1760,7 +1760,7 @@
         '<p class="dash-hint" id="vp-notes-sub"></p>' +
         '<ol class="vp-obs__list" id="vp-notes-list"></ol>' +
         '<label class="dash-label" for="vp-notes-text">Add a Note</label>' +
-        '<textarea class="dash-input vp-obs__text" id="vp-notes-text" rows="3" maxlength="1000" placeholder="Saved to the exam record and the Applicants sheet with your call sign, name and the time."></textarea>' +
+        '<textarea class="dash-input vp-obs__text" id="vp-notes-text" rows="3" maxlength="1000" placeholder="Saved to the exam record and the Applicants sheet with your callsign, name and the time."></textarea>' +
         '<p class="dash-status" id="vp-notes-status" role="status" aria-live="polite"></p>' +
         '<div class="dash-row"><button type="button" class="btn" id="vp-notes-add">Add Note</button>' +
           '<button type="button" class="btn btn--primary" id="vp-notes-close">Close</button></div>' +
@@ -1769,7 +1769,7 @@
     var crewObs = $('vp-crew-obs');
     if (crewObs) crewObs.insertAdjacentHTML('afterend',
       '<div class="vp-crew__note"><label class="sr-only" for="vp-crew-note">New exam note</label>' +
-      '<textarea class="dash-input vp-obs__text" id="vp-crew-note" rows="2" maxlength="1000" placeholder="Add a note to this exam. Saved with your call sign, name and the time."></textarea>' +
+      '<textarea class="dash-input vp-obs__text" id="vp-crew-note" rows="2" maxlength="1000" placeholder="Add a note to this exam. Saved with your callsign, name and the time."></textarea>' +
       '<button type="button" class="btn" id="vp-crew-note-add">Add Note</button></div>');
   })();
 
@@ -2620,7 +2620,7 @@
     return checkIn(false) || Promise.reject(new Error('Check in first.'));
   }
   // Check-in is kept per browser; on a shared computer it counts only for the VE who checked in.
-  // A check-in saved before 2026-12-15 has no call sign and still counts.
+  // A check-in saved before 2026-12-15 has no callsign and still counts.
   function checkedIn() { return ws.checkedIn === el.date.value + '|' + el.slot.value && (!ws.checkedInAs || !me || ws.checkedInAs === me.call); }
   $('vp-checkin').addEventListener('click', function () {
     if (checkedIn()) vetaskToday('update');   // Update brings the date to today
@@ -2925,7 +2925,7 @@
     }
     var age = el.age.value || m.age, sq = sqValue();
     var rows = [
-      ['Call sign', m.callsign ? '<span class="mono">' + esc(m.callsign) + '</span>' : 'None'],
+      ['Callsign', m.callsign ? '<span class="mono">' + esc(m.callsign) + '</span>' : 'None'],
       ['Location', esc([m.city, m.state].filter(Boolean).join(', ') || '—')],
       ['Exam', examBadges([exam()]) + ' ' + esc(EXAMS[exam()].name) + (m.exams && m.exams.length > 1 ? ' <span class="dash-tag">booked ' + esc(m.exams.join(', ')) + '</span>' : '')],
       ['Booked', m.start ? esc(centralClock(m.start)) + ' CT' : 'Walk-in'],
@@ -2983,7 +2983,7 @@
       (m.astatus ? cell('Status', astatusTag(m.astatus), 'vp-cur__st') : '');
     var bits = [];
     if (isYouth(age)) bits.push('<span class="vp-youth">YOUTH · ' + esc(age) + '</span>');
-    bits.push(m.callsign ? 'Call <span class="mono">' + esc(m.callsign) + '</span>' : 'No call sign');
+    bits.push(m.callsign ? 'Call <span class="mono">' + esc(m.callsign) + '</span>' : 'No callsign');
     if (m.city || m.state) bits.push(esc([m.city, m.state].filter(Boolean).join(', ')));
     bits.push('FRN <span class="mono">' + esc(m.frn || '—') + '</span>');
     bits.push(m.start ? 'Booked ' + esc(centralClock(m.start)) + ' CT' : 'Walk-in');
@@ -3214,7 +3214,7 @@
         html += '<tr class="is-resched">' +
           '<td data-label="Time"><span class="vp-time">' + esc(centralClock(b.start)) + '</span>' + codeTag(b) + '</td>' +
           '<td data-label="Applicant"><span class="vp-name">' + esc(b.name) + '</span>' +
-            '<span class="vp-sub">' + [b.callsign ? '<span class="mono">' + esc(b.callsign) + '</span>' : 'No call sign', esc([b.city, b.state].filter(Boolean).join(', '))].filter(Boolean).join(' · ') + '</span></td>' +
+            '<span class="vp-sub">' + [b.callsign ? '<span class="mono">' + esc(b.callsign) + '</span>' : 'No callsign', esc([b.city, b.state].filter(Boolean).join(', '))].filter(Boolean).join(' · ') + '</span></td>' +
           '<td data-label="Exam">' + (b.exams.length ? examBadges(b.exams) : '—') + '</td>' +
           '<td data-label="FRN · PIN" class="mono vp-col-x">—</td>' +
           '<td data-label="SQ · Age" class="vp-col-x">—</td>' +
@@ -3276,7 +3276,7 @@
           // Booked on Calendly under another name than ExamTools has (owner, 2026-12-09).
           (b.bookedAs ? '<span class="vp-sub vp-booked">Booked as ' + esc(b.bookedAs) + '</span>' : '') +
           (suNm && normName(suNm) !== normName(b.name) ? '<span class="vp-sub vp-su-old">booked as ' + esc(b.name) + '</span>' : '') +
-          '<span class="vp-sub">' + [(su && su.data.callsign || b.callsign) ? '<span class="mono">' + esc((su && su.data.callsign || b.callsign).toUpperCase()) + '</span>' : 'No call sign', esc(where)].filter(Boolean).join(' · ') + '</span>' +
+          '<span class="vp-sub">' + [(su && su.data.callsign || b.callsign) ? '<span class="mono">' + esc((su && su.data.callsign || b.callsign).toUpperCase()) + '</span>' : 'No callsign', esc(where)].filter(Boolean).join(' · ') + '</span>' +
           (su ? '<span class="vp-sub vp-su-line">' + suChips(su, b.status === 'Done') + ' <span class="vp-su-by">SET ' + esc(su.by) + ' ' + esc(centralClock(su.at)) + '</span></span>' : '') + '</td>' +
         '<td data-label="Exam">' + (b.exams.length ? examBadges(b.exams) : '<span class="dash-tag">—</span>') +
           '</td>' +
@@ -4860,7 +4860,7 @@
     if (d.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(d.email)) { $('vp-su-email').focus(); say(st, 'That email address does not look right.', 'error'); return; }
     if (d.age && !/^\d{1,3}$/.test(d.age)) { $('vp-su-age').focus(); say(st, 'Age must be a number.', 'error'); return; }
     if (!d.first && !d.last) { $('vp-su-first').focus(); say(st, 'The name cannot be empty.', 'error'); return; }
-    if (d.callsign && !/^[A-Z0-9]{3,8}$/.test(d.callsign)) { $('vp-su-callsign').focus(); say(st, 'A call sign is 3 to 8 letters and numbers.', 'error'); return; }
+    if (d.callsign && !/^[A-Z0-9]{3,8}$/.test(d.callsign)) { $('vp-su-callsign').focus(); say(st, 'A callsign is 3 to 8 letters and numbers.', 'error'); return; }
     var btn = $('vp-su-set'); btn.disabled = true; say(st, mode === 'lock' ? 'Setting and locking…' : mode === 'unlock' ? 'Unlocking…' : 'Setting…');
     roomsSend('setup.set', { bookingId: b.id, date: b.date, slot: b.session, applicant: suName(d), data: d, mode: mode }).then(function () {
       btn.disabled = false; roomsTouched();
@@ -5913,7 +5913,7 @@
    * VE Page-Out, Retest Fee, REPLACEMENT exams and Next Available (owner, 2026-12-07):
    * each asks first, and each use is posted in the PARC Overlords chat with who did it.
    */
-  var OVERLORD_NOTE = '<p class="vp-overlord-note">This is posted in the PARC Overlords chat with your call sign and name.</p>';
+  var OVERLORD_NOTE = '<p class="vp-overlord-note">This is posted in the PARC Overlords chat with your callsign and name.</p>';
   function confirmUse(title, html, okLabel) { return ask(title, html + OVERLORD_NOTE, okLabel); }
   cOk.addEventListener('click', function () { cDlg.close(); if (cResolve) cResolve(true); cResolve = null; });
   cCancel.addEventListener('click', function () { cDlg.close(); if (cResolve) cResolve(false); cResolve = null; });
@@ -6188,7 +6188,7 @@
       var admin = rank(me.role) >= 2;
       renderEtCheck(res.examtools, all, res.etProtected || [], res.etPending || []);
       body.innerHTML = all.length ? all.map(function (v) {
-        return '<tr><td data-label="Call sign" class="call">' + esc(v.call) + '</td>' +
+        return '<tr><td data-label="Callsign" class="call">' + esc(v.call) + '</td>' +
           '<td data-label="Name">' + esc(v.name || '') + '</td>' +
           '<td data-label="Function">' + funcTag(v.func, v.sign) + '</td>' +
           '<td data-label="Room" class="vp-code-tag">' + esc(v.room || '—') + '</td>' +
@@ -6207,7 +6207,7 @@
     }).catch(function (err) { say($('vp-svs-status'), err.message, 'error'); });
   }
   /*
-   * Add VE (owner, 2026-12-21: renamed from /addve; adds and removals grouped). One call sign per box
+   * Add VE (owner, 2026-12-21: renamed from /addve; adds and removals grouped). One callsign per box
    * (owner, 2026-12-21: a comma list made it hard to tell what was meant); + adds another box, and Add VE
    * sends every filled box. Each goes to the server as before, one after another; the bot sends the ones
    * for one session as one /addve, so the admin chat gets one message listing them all.
@@ -6217,11 +6217,11 @@
     var f = $('vp-addve-form'), b = f && f.querySelector('button[type="submit"]'), i = $('vp-addve');
     if (b) b.textContent = 'Add VE';
     if (i) { i.maxLength = 10; i.placeholder = 'CALLSIGN'; i.classList.add('vp-addve__call'); }
-    var l = f && f.querySelector('label[for="vp-addve"]'); if (l) l.textContent = 'Add a VE who did not sign up: one call sign per box';
+    var l = f && f.querySelector('label[for="vp-addve"]'); if (l) l.textContent = 'Add a VE who did not sign up: one callsign per box';
     if (f && i && !$('vp-addve-plus')) {
       var plus = document.createElement('button');
       plus.type = 'button'; plus.id = 'vp-addve-plus'; plus.className = 'btn vp-addve__plus'; plus.textContent = '+';
-      plus.title = 'Add another call sign'; plus.setAttribute('aria-label', 'Add another call sign box');
+      plus.title = 'Add another callsign'; plus.setAttribute('aria-label', 'Add another callsign box');
       i.parentNode.insertBefore(plus, i.nextSibling);   // new boxes go just before +
       plus.addEventListener('click', function () {
         if (addveBoxes().length >= ADDVE_MAX) { say($('vp-svs-status'), 'Add up to ' + ADDVE_MAX + ' VEs at a time.', 'error'); return; }
@@ -6233,11 +6233,11 @@
   function addveBox(val) {
     var n = document.createElement('input');
     n.type = 'text'; n.className = 'dash-input vp-addve__call vp-addve__extra'; n.maxLength = 10; n.placeholder = 'CALLSIGN';
-    n.autocomplete = 'off'; n.spellcheck = false; n.setAttribute('aria-label', 'Another call sign to add'); n.value = val || '';
+    n.autocomplete = 'off'; n.spellcheck = false; n.setAttribute('aria-label', 'Another callsign to add'); n.value = val || '';
     var plus = $('vp-addve-plus'); plus.parentNode.insertBefore(n, plus);
     return n;
   }
-  /** Back to one box, or one box for each call sign that still has to go. */
+  /** Back to one box, or one box for each callsign that still has to go. */
   function addveReset(calls) {
     qsa('#vp-addve-form .vp-addve__extra').forEach(function (n) { n.parentNode.removeChild(n); });
     $('vp-addve').value = calls[0] || ''; $('vp-addve').removeAttribute('aria-invalid');
@@ -6250,7 +6250,7 @@
     // The page in service before 2026-12-13 has no session list beside Add: it uses the Board's session.
     var pick = $('vp-addve-slot'), slot = pick ? pick.value : boardSession(), date = $('vp-board-date').value || centralDate();
     if (!slot) { say(st, pick ? 'Choose the session to add the VE to.' : 'Choose one session above first.', 'error'); (pick || $('vp-board-slot')).focus(); return; }
-    // Each box holds one call sign; a box typed with several (spaces or commas) still counts each one.
+    // Each box holds one callsign; a box typed with several (spaces or commas) still counts each one.
     var words = [];
     boxes.forEach(function (n) {
       n.removeAttribute('aria-invalid');
@@ -6259,7 +6259,7 @@
     var bad = words.filter(function (x) { return !/^[A-Za-z0-9]{1,2}[0-9][A-Za-z0-9]{1,4}$/.test(x.w); });
     bad.forEach(function (x) { x.n.setAttribute('aria-invalid', 'true'); });
     if (!words.length || bad.length) {
-      say(st, bad.length ? 'Not a call sign: ' + bad.map(function (x) { return x.w; }).join(', ') + '.' : 'Type the call sign, for example KD0XAG. Use + for another box.', 'error');
+      say(st, bad.length ? 'Not a callsign: ' + bad.map(function (x) { return x.w; }).join(', ') + '.' : 'Type the callsign, for example KD0XAG. Use + for another box.', 'error');
       (bad.length ? bad[0].n : boxes[0]).focus(); return;
     }
     var calls = words.map(function (x) { return x.w.toUpperCase(); }).filter(function (c, k, a) { return a.indexOf(c) === k; });
@@ -6374,7 +6374,7 @@
   if ($('vp-attend-form')) $('vp-attend-form').addEventListener('submit', function (e) {
     e.preventDefault();
     var raw = $('vp-attend').value.trim().toUpperCase();
-    if (!/^[A-Z0-9]{1,2}[0-9][A-Z0-9]{1,4}$/.test(raw)) { say($('vp-svs-status'), 'Type the call sign to check in, for example KD0XAG.', 'error'); $('vp-attend').focus(); return; }
+    if (!/^[A-Z0-9]{1,2}[0-9][A-Z0-9]{1,4}$/.test(raw)) { say($('vp-svs-status'), 'Type the callsign to check in, for example KD0XAG.', 'error'); $('vp-attend').focus(); return; }
     attend(raw, 'present').then(function () { $('vp-attend').value = ''; });
   });
   document.addEventListener('click', function (e) {
@@ -6416,7 +6416,7 @@
     var r = crewRow, bk = boardBookings[r.bookingId] || {};
     $('vp-crew-h').textContent = r.applicant || 'Applicant';
     var facts = [
-      ['Call sign', bk.callsign || 'None'], ['FRN', bk.frn || '—'], ['PIN', bk.pin || '—'],
+      ['Callsign', bk.callsign || 'None'], ['FRN', bk.frn || '—'], ['PIN', bk.pin || '—'],
       ['Phone', bk.phone || '—'], ['Email', bk.email || '—'], ['Location', [bk.city, bk.state].filter(Boolean).join(', ') || '—'],
       ['Age', isYouth(r.age) ? r.age + ' (YOUTH)' : ageOut(r.age)], ['Exam', r.bookingOnly ? (r.exams || []).join(', ') : r.exam],
       ['Session', sessionLabel(r.slot) + (r.scheduled ? ', booked ' + centralClock(r.scheduled) + ' CT' : '')], ['SQ', r.sq ? sqText(r.sq) : 'Needed']
@@ -6881,7 +6881,7 @@
     $('vp-pb-body').innerHTML = rows.length ? rows.map(function (c) {
       var tg = (c.telegram || '').replace(/^@/, '');
       return '<tr class="vp-contact' + (c.status === 'Inactive' ? ' is-inactive' : '') + '">' +
-        '<td data-label="Call sign" class="call"><a href="https://www.qrz.com/db/' + encodeURIComponent(c.call) + '" target="_blank" rel="noopener">' + esc(c.call) + '</a></td>' +
+        '<td data-label="Callsign" class="call"><a href="https://www.qrz.com/db/' + encodeURIComponent(c.call) + '" target="_blank" rel="noopener">' + esc(c.call) + '</a></td>' +
         '<td data-label="Name">' + esc(c.name) + '</td>' +
         '<td data-label="Role">' + roleBadge(c.role) + '</td>' +
         '<td data-label="VECs">' + esc((c.vecs || []).join(', ') || '—') + '</td>' +
@@ -6973,7 +6973,7 @@
     $('vp-man-body').innerHTML = rows.length ? rows.map(function (v) {
       var inactive = v.status === 'Inactive';
       return '<tr class="' + (inactive ? 'is-inactive' : '') + '">' +
-        '<td data-label="Call sign" class="call">' + esc(v.call) + '</td>' +
+        '<td data-label="Callsign" class="call">' + esc(v.call) + '</td>' +
         '<td data-label="Name">' + esc(v.name) + (v.notes ? ' <span class="dash-tag" title="' + esc(v.notes) + '">📝</span>' : '') + '</td>' +
         '<td data-label="Role">' + roleBadge(v.role) +
           (v.roleSetBy ? ' <span class="dash-tag" title="Set by hand by ' + esc(v.roleSetBy) + '; the Telegram chats do not change it">Set by hand</span>' : '') + '</td>' +
@@ -7088,7 +7088,7 @@
     var msg = $('vp-ve-status-msg');
     var callSign = $('vp-ve-call').value.trim().toUpperCase();
     var pin = $('vp-ve-pin').value.trim();
-    if (!/^[A-Z0-9]{1,2}[0-9][A-Z0-9]{1,4}$/.test(callSign)) { say(msg, 'Enter a valid call sign.', 'error'); $('vp-ve-call').focus(); return; }
+    if (!/^[A-Z0-9]{1,2}[0-9][A-Z0-9]{1,4}$/.test(callSign)) { say(msg, 'Enter a valid callsign.', 'error'); $('vp-ve-call').focus(); return; }
     if (!$('vp-ve-name').value.trim()) { say(msg, 'Enter a name.', 'error'); $('vp-ve-name').focus(); return; }
     if (pin && !/^\d{4,12}$/.test(pin)) { say(msg, 'A PIN is 4 to 12 digits.', 'error'); $('vp-ve-pin').focus(); return; }
     var email = $('vp-ve-email').value.trim();
@@ -7136,7 +7136,7 @@
     });
   });
   $('vp-man-export').addEventListener('click', function () {
-    var rows = [['Call sign', 'Name', 'Role', 'Status', 'Exception', 'VECs', 'Accreditation expires', 'Time zone', 'Phone', 'Email', 'Telegram', 'Sessions (90 days)', 'PIN set', 'Notes']];
+    var rows = [['Callsign', 'Name', 'Role', 'Status', 'Exception', 'VECs', 'Accreditation expires', 'Time zone', 'Phone', 'Email', 'Telegram', 'Sessions (90 days)', 'PIN set', 'Notes']];
     manifest.forEach(function (v) {
       rows.push([v.call, v.name, v.role, v.status, v.exception || '', (v.vecs || []).join('; '), v.expires, v.tz, v.phone, v.email, v.telegram, v.sessions90 || 0, v.hasPin ? 'Yes' : 'No', v.notes]);
     });
@@ -7230,7 +7230,7 @@
       ask('Are You Sure You Want to Send /needves?',
         '<p class="vp-abuse-note"><strong>Misuse of VE Page-Out can result in removal of your access to this function.</strong></p>' +
         '<p>The bot asks VEs to come help with <strong>' + esc(sessionLabel(sl)) + '</strong> on ' + esc(dayLabel(d, true)) +
-        ' and posts the request in the PARC Overlords chat with your call sign. It cannot be recalled once sent.</p>', 'Send /needves').then(function (ok) {
+        ' and posts the request in the PARC Overlords chat with your callsign. It cannot be recalled once sent.</p>', 'Send /needves').then(function (ok) {
         if (!ok) return;
         $('vp-nv-send').disabled = true; say(st, 'Sending…');
         call('alert.needves', { date: d, slot: sl }).then(function () {
@@ -7388,7 +7388,7 @@
   $('vp-act-q').addEventListener('input', renderActivity);
   $('vp-act-refresh').addEventListener('click', loadActivity);
   $('vp-act-export').addEventListener('click', function () {
-    var rows = [['When (UTC)', 'Call sign', 'Name', 'Role', 'Action', 'What', 'Details']];
+    var rows = [['When (UTC)', 'Callsign', 'Name', 'Role', 'Action', 'What', 'Details']];
     activityRows().forEach(function (x) { rows.push([x.at, x.call, x.name, x.role, x.action, x.what, x.details]); });
     download('PARC-activity-' + $('vp-act-from').value + '-to-' + $('vp-act-to').value + '.csv', csv(rows), 'text/csv');
   });
@@ -7438,7 +7438,7 @@
   $('vp-his-q').addEventListener('input', renderHistory);
   $('vp-his-refresh').addEventListener('click', loadHistory);
   $('vp-his-export').addEventListener('click', function () {
-    var rows = [['When (UTC)', 'Record', 'Call sign', 'Name', 'Role', 'What', 'Session', 'Details']];
+    var rows = [['When (UTC)', 'Record', 'Callsign', 'Name', 'Role', 'What', 'Session', 'Details']];
     historyRows().forEach(function (x) { rows.push([x.at, HIS_SOURCE[x.source] || x.source, x.call, x.name, x.role || '', x.what, x.where || '', x.details]); });
     download('PARC-history-' + $('vp-his-from').value + '-to-' + $('vp-his-to').value + '.csv', csv(rows), 'text/csv');
   });
