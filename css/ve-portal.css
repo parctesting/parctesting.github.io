@@ -441,12 +441,14 @@
 .vp-addve .vp-addve__call { width: 9rem; }
 .vp-addve .vp-addve__call[aria-invalid="true"] { border-color: #dc2626; box-shadow: 0 0 0 1px #dc2626; }
 .vp-addve .vp-addve__plus { min-width: 2.75rem; font-weight: 700; font-size: 1.15em; }
+/* Wide enough for a Special's own line, "XP - Name · 9:30 AM" (owner, 2026-12-27). */
+.vp-addve .vp-addve__slot { width: auto; min-width: 12rem; max-width: min(100%, 26rem); text-overflow: ellipsis; }
 /* Phones (owner, 2026-12-21): the CALLSIGN line ran off the screen. The boxes share the width and the
    forms wrap, so nothing goes past the right edge. */
 @media (max-width: 40rem) {
   .vp-svs__tools, .vp-svs__tools > .vp-addve { width: 100%; }
   .vp-addve .dash-input, .vp-addve .vp-addve__call { width: auto; flex: 1 1 7rem; min-width: 0; }
-  .vp-addve .vp-addve__slot { flex: 0 1 auto; }
+  .vp-addve .vp-addve__slot { flex: 1 1 12rem; max-width: 100%; }
 }
 /* (.vp-quiet: the unlabelled /needves button, removed 2026-12-07.) */
 .vp-crew__add { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; margin-top: var(--sp-2); }

@@ -435,7 +435,7 @@
       case 've.stop':         return [r.on ? 'Stopped a VE\'s portal' : 'Restarted a VE\'s portal', r.call];
       case 'sq.set':          return ['Set SQ', sq(r.sq)];
       case 'session.checkin': return ['Checked in', [r.date, r.slot, r.room, r.func].filter(Boolean).join(' · ')];
-      case 'session.addve':   return ['Add VE', r.call + ' · ' + r.date + ' ' + r.slot];
+      case 'session.addve':   return ['Add VE', r.call + ' · ' + r.date + ' ' + r.slot + (r.applicant ? ' - ' + r.applicant : '')];
       case 'exam.authorize':  return ['Authorize in ExamTools', [r.applicant, r.room, r.date + ' ' + r.slot].filter(Boolean).join(' · ')];
       case 'session.removeve': return ['Removed VE from session', r.call + ' · ' + r.date + ' ' + r.slot];
       case 'exam.assign':     return [r.loaded ? 'Joined exam crew' : 'Exam function', [r.call || 'self', r.applicant, r.func, r.room].filter(Boolean).join(' · ')];
@@ -997,7 +997,7 @@
       var had = db.sessionVes.filter(function (x) { return x.date === d.date && x.slot === d.slot && x.call === d.call; })[0];
       if (had) had.absent = '';   // already in: Add VE still goes to the bot
       else db.sessionVes.push({ date: d.date, slot: d.slot, call: d.call, func: '', room: '', checkin: new Date().toISOString(), addedBy: me.call });
-      demoSave(db); return { ok: true, unknown: !veName(d.call), already: !!had };
+      demoSave(db); return { ok: true, unknown: !veName(d.call), already: !!had, special: d.bookingId ? d.applicant : '' };
     }
     if (action === 'session.attend') {
       demoNeed('Team Lead');
@@ -6010,6 +6010,7 @@
       board.forEach(function (r) { if (r.ve) ves[r.ve] = 1; });
       var sel = $('vp-board-ve'), keep = sel.value;
       fillSelect(sel, Object.keys(ves).sort(), 'All VEs'); sel.value = keep;
+      fillAddveSlot();
       renderBoard();
       loadRoster();
       loadRepl();
@@ -6171,15 +6172,40 @@
   /* ---------------------------------------- VEs in this session (Team Lead) */
   var roster = [];
   function boardSession() { return $('vp-board-slot').value; }
-  /** Add VE's own session list: the session running now first, then the others. */
+  /**
+   * The Specials on the board's date, by time. Each is one applicant's own ExamTools session, so
+   * Add VE lists them by name (owner, 2026-12-27: "XP - Name of applicant"). With only XP to go
+   * on, the bot had to guess, and Specials ten minutes apart got each other's VEs.
+   */
+  function addveSpecials() {
+    return Object.keys(boardBookings).map(function (id) { return boardBookings[id]; }).filter(function (b) {
+      return vSlot(b.bookedSession || b.session) === 'XP' && b.status !== 'Rescheduled' && b.status !== 'Pending';
+    }).sort(function (a, b) { return a.start < b.start ? -1 : a.start > b.start ? 1 : 0; });
+  }
+  /**
+   * Add VE's own session list. Values: a session code; "XP|<booking id>" for one Special; "XP?" when
+   * there are several and none is chosen yet; plain "XP" only on a day with no Special listed.
+   */
   function fillAddveSlot() {
     var sel = $('vp-addve-slot'); if (!sel) return;
-    var now = sessionFor(new Date()), keep = sel.value;
-    sel.innerHTML = SESSIONS.map(function (x) { return '<option value="' + x[0] + '">' + x[0] + (x[0] === now ? ' · now' : '') + '</option>'; }).join('');
-    sel.value = keep || boardSession() || now;
+    var now = sessionFor(new Date()), keep = sel.value, was = sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex].text : '';
+    var sp = addveSpecials();
+    var opts = SESSIONS.filter(function (x) { return x[0] !== 'XP' || !sp.length; }).map(function (x) { return [x[0], x[0] + (x[0] === now ? ' · now' : '')]; });
+    if (sp.length > 1) opts.push(['XP?', 'XP - Choose Applicant']);
+    sp.forEach(function (b) { opts.push(['XP|' + b.id, 'XP - ' + b.name + ' · ' + centralClock(b.start)]); });
+    fillSelect(sel, opts);
+    // A booking's id changes when the applicant registers: the same name and time is still the one chosen.
+    var same = opts.filter(function (o) { return o[0] === keep; })[0] || opts.filter(function (o) { return /^XP\|/.test(keep) && o[1] === was; })[0];
+    if (same) sel.value = same[0]; else pickAddveSlot(keep.slice(0, 2) || boardSession() || now);
+  }
+  /** Choose a session by its code. XP: the day's one Special, or none until an applicant is chosen. */
+  function pickAddveSlot(code) {
+    var sel = $('vp-addve-slot'); if (!sel || !code) return;
+    var sp = code === 'XP' ? addveSpecials() : [];
+    sel.value = sp.length > 1 ? 'XP?' : sp.length ? 'XP|' + sp[0].id : code;
   }
   fillAddveSlot();
-  $('vp-board-slot').addEventListener('change', function () { if (boardSession() && $('vp-addve-slot')) $('vp-addve-slot').value = boardSession(); });
+  $('vp-board-slot').addEventListener('change', function () { pickAddveSlot(boardSession()); });
   function loadRoster() {
     var body = $('vp-svs-body'), slot = boardSession();
     if (!slot) {
@@ -6257,6 +6283,10 @@
     // The session: the one chosen beside Add (the session running now unless changed), not the Board's filter.
     // The page in service before 2026-12-13 has no session list beside Add: it uses the Board's session.
     var pick = $('vp-addve-slot'), slot = pick ? pick.value : boardSession(), date = $('vp-board-date').value || centralDate();
+    if (slot === 'XP?') { say(st, 'Choose the applicant whose Special the VE is added to.', 'error'); pick.focus(); return; }
+    // One applicant's Special: the server and the bot are told whose it is.
+    var special = /^XP\|/.test(slot) ? boardBookings[slot.slice(3)] : null, label = slot;
+    if (special) { slot = 'XP'; date = special.date || date; label = 'XP - ' + special.name; }
     if (!slot) { say(st, pick ? 'Choose the session to add the VE to.' : 'Choose one session above first.', 'error'); (pick || $('vp-board-slot')).focus(); return; }
     // Each box holds one callsign; a box typed with several (spaces or commas) still counts each one.
     var words = [];
@@ -6273,23 +6303,27 @@
     var calls = words.map(function (x) { return x.w.toUpperCase(); }).filter(function (c, k, a) { return a.indexOf(c) === k; });
     if (calls.length > ADDVE_MAX) { say(st, 'Add up to ' + ADDVE_MAX + ' VEs at a time.', 'error'); return; }
     var btn = $('vp-addve-form').querySelector('button[type="submit"]');
-    btn.disabled = true; say(st, 'Sending Add VE for ' + calls.join(', ') + ' (' + slot + ')…');
-    var sent = [], already = [], unknown = [], failed = [];
+    btn.disabled = true; say(st, 'Sending Add VE for ' + calls.join(', ') + ' (' + label + ')…');
+    var sent = [], already = [], unknown = [], failed = [], unnamed = false;
     calls.reduce(function (p, c) {
       return p.then(function () {
-        return call('session.addve', { date: date, slot: slot, call: c }).then(function (res) {
+        var ask = { date: date, slot: slot, call: c };
+        if (special) { ask.bookingId = special.id; ask.applicant = special.name; }
+        return call('session.addve', ask).then(function (res) {
+          if (special && !res.special) unnamed = true;   // a script from before 2026-12-27 drops the name
           sent.push(c); if (res.already) already.push(c); if (res.unknown) unknown.push(c);
         }).catch(function (err) { failed.push({ c: c, why: err.message }); });
       });
     }, Promise.resolve()).then(function () {
       btn.disabled = false;
       addveReset(failed.map(function (x) { return x.c; }));   // what did not go stays, one box each, to try again
-      var msg = (sent.length ? (DEMO ? 'Demo: ' : '') + 'Sent Add VE for ' + sent.join(', ') + ' (' + slot + ') to the bot' +
+      var msg = (sent.length ? (DEMO ? 'Demo: ' : '') + 'Sent Add VE for ' + sent.join(', ') + ' (' + label + ') to the bot' +
           (sent.length > 1 ? '; it adds them in ExamTools together and reports in one message in the admin chat.' : '.') : '') +
         (already.length ? ' Already in the session here: ' + already.join(', ') + '.' : '') +
         (unknown.length ? ' Not on the manifest yet, so an Admin will need to add them: ' + unknown.join(', ') + '.' : '') +
+        (unnamed ? ' The portal script did not accept the applicant’s name, so the bot chose the Special itself. Check the admin chat for the session it used.' : '') +
         (failed.length ? ' Not sent: ' + failed.map(function (x) { return x.c + ' (' + x.why + ')'; }).join('; ') + '.' : '');
-      say(st, msg.trim(), failed.length ? 'error' : 'ok');
+      say(st, msg.trim(), failed.length || unnamed ? 'error' : 'ok');
       loadRoster();
     });
   });
