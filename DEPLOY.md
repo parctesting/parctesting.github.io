@@ -320,6 +320,33 @@ changes** — anyone who had the old passcode kept a copy of the code with it.
 Skip all of this and the form still works; it is simply not gated, and the team
 page is worth glancing at now and then.
 
+#### VE sign-in (the same Worker)
+
+A VE signs in once at VE Access with callsign and PIN. That opens the encrypted
+pages, the VE Portal and the VE's own team profile. The passphrase stays as the
+backup. It needs two more Worker secrets, and one of them in VE_Scripts as well:
+
+| Name | Where | Value |
+|---|---|---|
+| `PORTAL_API` | Worker `parc-reviews` | the VE Portal script's web-app address |
+| `VE_PAGE_SECRET` | Worker `parc-reviews` | `openssl rand -base64 48` |
+| `PARC_PAGE_SECRET` | VE_Scripts → Settings → Secrets → Actions | the same text as `VE_PAGE_SECRET` |
+
+Order matters, so that no VE meets a form that cannot work:
+
+1. Merge the site change. The pages keep their passphrase form.
+2. Deploy the Worker with wrangler (`worker/wrangler-reviews.toml` carries its
+   burst limit) and set its two secrets.
+3. Add `PARC_PAGE_SECRET` to VE_Scripts, then merge its change. That deploy
+   publishes the sign-in form.
+
+To undo it, remove `PARC_PAGE_SECRET` from VE_Scripts' workflow and run the
+deploy again: the pages go back to the passphrase only.
+
+The portal script's address must never appear on a public page, in this
+repository or in a screenshot. `node tools/check-ve-signin.mjs` checks all of
+this without touching anything live.
+
 > **No `AggregateRating` markup, deliberately.** Star ratings can be made to show
 > in Google results, but only from an independent review platform. Google's own
 > guidance treats self-serving markup — a site publishing rating markup about
@@ -408,16 +435,16 @@ node tools/deploy.mjs --push
 ```
 
 Re-encrypts every page and PDF with a fresh salt, which invalidates every VE's
-cached key so everyone is asked again. **Tell the VE team the new passphrase
-before deploying** — the old one stops working immediately.
+cached key. A signed-in VE gets the new key without being asked; anyone using the
+passphrase is asked again. **Tell them the new passphrase before deploying** —
+the old one stops working immediately.
 
-> The passcode is currently `2018`, built with `--allow-weak`. Short codes are
-> normally refused: the published ciphertext lets an attacker guess offline with
-> no rate limit, and 10,000 four-digit combinations fall in roughly two hours on
-> a Raspberry Pi and under a second on a GPU. It still keeps the scripts out of
-> every search index and stops casual discovery, but it will not stop someone
-> who decides to target it. A four-word passphrase is dramatically stronger and
-> costs nothing.
+> Never write the passphrase in this file or anywhere else in this repository: it
+> is public. Short codes are refused unless `--allow-weak` is given, because the
+> published ciphertext lets an attacker guess offline with no rate limit: 10,000
+> four-digit combinations fall in roughly two hours on a Raspberry Pi and under a
+> second on a GPU. A passphrase also opens the portal page, and with it the
+> address that checks PINs, so it has to be a strong one: four words or more.
 
 ---
 

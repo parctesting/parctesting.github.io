@@ -418,6 +418,14 @@ export const VE_TITLES = {
 /** Every VE unlock shell gets this. The real title is restored by js/ve-lock.js
  *  after a successful unlock, so the locked page never advertises which script
  *  it holds to anyone who happens across the URL. */
+/** Where the VE sign-in form asks (worker/parc-reviews.js, /ve/signin), and the
+    public half of its human check. Both may be set for a test build. The portal
+    script's own address must never appear here or on any public page. */
+export const VE_SIGNIN = {
+  endpoint: process.env.VE_SIGNIN_ENDPOINT || 'https://parc-reviews.collinpikeusa.workers.dev',
+  sitekey: process.env.VE_SIGNIN_SITEKEY || '0x4AAAAAAEdTSpiOH_-p-yFA',
+};
+
 export const VE_SHELL_META = {
   title: 'Volunteer Examiner Access',
   desc: '',

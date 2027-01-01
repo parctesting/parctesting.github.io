@@ -104,17 +104,41 @@
 <section>
   <div class="ve-lock" id="ve-file">
     <h1 id="ve-file-title">VE Training Material</h1>
-    <p class="ve-lock__hint" id="ve-file-hint">This file is encrypted. Enter the VE passphrase to open it.</p>
+    <!-- ve-forms:start (written by tools/ve-forms.mjs) -->
+    <p class="ve-lock__hint">Sign in with your callsign and VE Portal PIN. One sign-in opens the VE pages, the VE Portal and your team profile.</p>
+    <form class="ve-lock__form" id="ve-signin" novalidate
+          data-endpoint="https://parc-reviews.collinpikeusa.workers.dev"
+          data-turnstile-sitekey="0x4AAAAAAEdTSpiOH_-p-yFA">
+      <label class="ve-lock__label" for="ve-call">Callsign</label>
+      <input class="ve-lock__input" id="ve-call" type="text" maxlength="10"
+             autocomplete="username" autocapitalize="characters" spellcheck="false" required>
+      <label class="ve-lock__label" for="ve-pin">PIN</label>
+      <input class="ve-lock__input" id="ve-pin" type="password" maxlength="12"
+             inputmode="numeric" autocomplete="current-password" required>
+      <label class="ve-lock__remember">
+        <input type="checkbox" id="ve-keep" checked> Keep me signed in on this device
+      </label>
+      <div class="ve-lock__check" id="ve-check"></div>
+      <button class="btn btn--primary" type="submit" id="ve-signin-btn">Sign In</button>
+      <p class="ve-lock__status" id="ve-signin-status" role="status" aria-live="polite"></p>
+    </form>
+    <p class="ve-lock__note">To receive a PIN or replace a lost one, send /pin to the PARC bot on Telegram, or email
+      <a href="mailto:ve@parcradio.org">ve@parcradio.org</a>.</p>
+    <details class="ve-lock__backup" id="ve-backup">
+      <summary>Use the VE Passphrase</summary>
+      <p class="ve-lock__note">The passphrase opens the scripts and documents only. The VE Portal and your team profile require your PIN.</p>
     <form class="ve-lock__form" id="ve-form" autocomplete="off">
       <label class="ve-lock__label" for="ve-pass">Passphrase</label>
-      <input class="ve-lock__input" id="ve-pass" name="passphrase" type="password"
+      <input class="ve-lock__input" id="ve-pass" type="password"
              autocomplete="current-password" autocapitalize="off" spellcheck="false" required>
       <label class="ve-lock__remember">
         <input type="checkbox" id="ve-remember"> Remember on this device for 12 hours
       </label>
-      <button class="btn btn--primary" type="submit" id="ve-submit">Open file</button>
+      <button class="btn btn--primary" type="submit" id="ve-submit">Open File</button>
       <p class="ve-lock__status" id="ve-status" role="status" aria-live="polite"></p>
     </form>
+    </details>
+    <!-- ve-forms:end -->
   </div>
   <div id="ve-viewer" hidden>
     <div class="ve-file__actions">
@@ -167,7 +191,7 @@
     </div>
   </div>
   <div class="site-footer__bottom">
-    <span>&copy; 2020&ndash;2026 PARC Radio &amp; Technology</span>
+    <span>&copy; 2020&ndash;2027 PARC Radio &amp; Technology</span>
     <a class="site-footer__ve" href="../pages/script.html" rel="nofollow">VE Access</a>
   </div>
 </footer>

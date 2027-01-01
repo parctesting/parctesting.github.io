@@ -64,6 +64,9 @@ markers() {
        --exclude-dir=design --exclude-dir=node_modules 2>/dev/null || true
 }
 
+# The encrypted VE pages. main has copies for radiotests.org; the ones that count are upstream's.
+VE_OUT=$(node -e "import('./tools/site-data.mjs').then(m => console.log(m.VE_PAGES.join(' ')))")
+
 # Merge a ref in, resolving only what is safe to resolve mechanically.
 merge_in() {
   local ref="$1" rebuild=0 f left pages="" lost
@@ -72,7 +75,12 @@ merge_in() {
     return 0
   fi
   while IFS= read -r f; do
+    # Encrypted output cannot be merged: main's copy is older than upstream's, so upstream's it is.
+    case " $VE_OUT js/ve-manifest.json " in
+      *" $f "*) git checkout upstream/main -- "$f"; continue ;;
+    esac
     case "$f" in
+      ve/files/*) git checkout upstream/main -- "$f" ;;
       CNAME)   printf '%s' "$DOMAIN" > CNAME; git add CNAME ;;
       "$SNAP") git checkout upstream/main -- "$SNAP" ;;
       sitemap.xml|robots.txt|data/search-index.json) rebuild=1 ;;
@@ -144,8 +152,7 @@ fi
 
 # The VE pages are upstream's too. The private VE_Scripts repo's deploy workflow
 # encrypts them straight into parctesting/beta, so a PR from here must never carry
-# older copies back over them.
-VE_OUT=$(node -e "import('./tools/site-data.mjs').then(m => console.log(m.VE_PAGES.join(' ')))")
+# older copies back over them. (VE_OUT is set above, before the merges.)
 git checkout upstream/main -- $VE_OUT js/ve-manifest.json ve/files 2>/dev/null || true
 if ! git diff --cached --quiet -- $VE_OUT js/ve-manifest.json ve/files; then
   git commit -q -m "Carry upstream's VE pages" -- $VE_OUT js/ve-manifest.json ve/files

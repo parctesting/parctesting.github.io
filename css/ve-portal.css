@@ -1476,3 +1476,61 @@ html.vp-scroll-hold { overflow: hidden; }
 /* Pull In (2026-12-21): an applicant pulled into the session running now. The buttons sit under the name. */
 .vp-roster td[data-label="Applicant"] .vp-sub.vp-pulled { font-weight: 600; }
 .vp-roster td[data-label="Applicant"] .vp-pull-btn { min-height: 0; padding: .15rem .5rem; margin-top: .2rem; font-size: .8rem; font-weight: 600; white-space: nowrap; }
+
+/* An Admin changed this VE's room or function (2026-12-28): a steady blue notice with the alarms, kept until OK. */
+.vp-set-alert { margin: 0 0 4px; padding: var(--sp-2) var(--sp-3); border-radius: var(--radius-sm); background: #0C2340; color: #fff; border: 1px solid #9DBCE6; }
+.vp-set-alert[hidden] { display: none; }
+.vp-set-alert p { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-2); }
+.vp-set-alert p > span { flex: 0 1 auto; min-width: 0; }
+.dash .vp-set-alert .btn { background: #fff; color: #000; border-color: #000; font-weight: 800; }
+.vp-setve { display: flex; flex-wrap: wrap; gap: var(--sp-3); margin: 0 0 var(--sp-3); }
+.vp-setve > div { flex: 1 1 12rem; min-width: 0; }
+.vp-setve select { width: 100%; }
+
+/* ---------- My Recognition (2026-12-28) ------------------------------------ */
+.vp-rec__top { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: var(--sp-2) var(--sp-4); margin: 0 0 var(--sp-3); }
+.vp-rec__top h3 { margin: 0; font-size: var(--step-1); }
+.vp-rec h4 { margin: var(--sp-4) 0 var(--sp-2); font-size: var(--step-0); }
+.vp-rec__key { margin: 0 0 var(--sp-2); font-size: var(--step--1); color: var(--ink-2); }
+.vp-rec__sum { padding: var(--sp-3) var(--sp-4); border: 1px solid var(--line-2); border-left: 4px solid var(--au-blue-ink); border-radius: var(--radius-sm); background: var(--surface-2); }
+.vp-rec__sum p { margin: 0; }
+.vp-rec__big { font-size: var(--step-1); }
+.vp-rec__big strong { font-size: var(--step-4); line-height: 1.1; }
+.vp-rec__bar { height: .75rem; margin: var(--sp-2) 0; border: 1px solid var(--control-border); border-radius: 999px; overflow: hidden; background: var(--surface); }
+.vp-rec__bar span { display: block; height: 100%; background: var(--au-blue-ink); }
+.vp-rec__done { font-weight: 800; color: var(--au-blue-ink); }
+.vp-rec ul { list-style: none; margin: 0; padding: 0; }
+.vp-rec__left { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+.vp-rec__left li { padding: var(--sp-1) var(--sp-3); border: 1px dashed var(--control-border); border-radius: var(--radius-sm); background: var(--surface); }
+.vp-rec__grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr)); gap: var(--sp-2); }
+.vp-rec li { margin: 0; }
+.vp-rec__grid li { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; padding: var(--sp-1) var(--sp-2); border: 1px solid var(--line-2); border-radius: var(--radius-sm); background: var(--surface); }
+.vp-rec__code { flex: none; min-width: 2.4rem; padding: .1rem .3rem; border-radius: 3px; text-align: center; font-family: var(--font-mono); font-weight: 700; background: #0C2340; color: #fff; }
+.vp-rec__name { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; line-height: 1.2; }
+.vp-rec__n { flex: none; font-variant-numeric: tabular-nums; font-weight: 700; }
+
+.vp-rec__more { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: var(--sp-3); margin: 0 0 var(--sp-2); padding: 0; list-style: none; }
+.vp-rec__more li { display: grid; grid-template-columns: 1fr auto; align-items: baseline; gap: var(--sp-1) var(--sp-2); padding: var(--sp-3); border: 1px solid var(--line-2); border-radius: var(--radius-sm); background: var(--surface); }
+.vp-rec__count { font-size: var(--step-2); font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
+.vp-rec__next, .vp-rec__more .vp-rec__key { grid-column: 1 / -1; }
+.vp-rec__next { font-weight: 600; }
+.vp-rec__more .vp-rec__key { margin: 0; }
+.vp-rec__more + .vp-rec__key { padding-top: var(--sp-2); }
+
+/* ---------- Milestones and certificates, Overlords only (2026-12-28) -------- */
+#panel-milestones .dash-check { margin: 0 0 var(--sp-3); }
+#panel-milestones .dash-card + .dash-card { margin-top: var(--sp-4); }
+.vp-gold { display: inline-block; padding: .1rem .5rem; border: 1px solid #8C6A1A; border-radius: 999px; background: #F3E2A0; color: #3D2C05; font-size: var(--step--1); font-weight: 700; }
+.vp-cert__list { margin: 0; padding: 0; list-style: none; }
+.vp-cert__list li { margin: 0; padding: var(--sp-2) 0; border-top: 1px solid var(--line-2); overflow-wrap: anywhere; }
+.vp-cert__list li:first-child { border-top: 0; }
+.vp-cert.vp-dialog--wide { width: min(70rem, calc(100vw - 1.5rem)); max-width: none; }
+.vp-cert__cols { display: grid; grid-template-columns: minmax(0, 20rem) minmax(0, 1fr); gap: var(--sp-4); align-items: start; }
+.vp-cert__cols .dash-input { width: 100%; margin-bottom: var(--sp-2); }
+.vp-cert__view canvas { display: block; width: 100%; height: auto; border: 1px solid var(--control-border); background: #fff; }
+@media (max-width: 40rem) {
+  /* The button has the full width of the row: beside an empty label it ran past its own edge at 320px. */
+  #panel-milestones td.actions { padding-left: var(--sp-3); }
+  #panel-milestones td.actions::before { content: none; }
+}
+@media (max-width: 52rem) { .vp-cert__cols { grid-template-columns: minmax(0, 1fr); } .vp-cert__view { order: -1; } }

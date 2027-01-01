@@ -50,10 +50,39 @@
 
   var M = null, CACHE_KEY = null;
 
+  function sayIn(el, msg, isError) {
+    if (!el) return;
+    el.textContent = msg || '';
+    el.className = 've-lock__status' + (isError ? ' is-error' : '');
+  }
+  /* The passphrase form has a status line of its own. Anything about the file goes
+     under the sign-in form while that one is on screen: the other is folded away. */
+  var signForm = document.getElementById('ve-signin');
   function say(msg, isError) {
-    if (!status) return;
-    status.textContent = msg || '';
-    status.className = 've-lock__status' + (isError ? ' is-error' : '');
+    sayIn(signForm && !signForm.hidden ? document.getElementById('ve-signin-status') : status, msg, isError);
+  }
+  function sayPass(msg, isError) { sayIn(status, msg, isError); }
+
+  /* Documents locked before VE sign-in open with the passphrase only, so the page
+     shows that form alone, as it always did. */
+  function passphraseOnly() {
+    if (!signForm) return;
+    signForm.hidden = true;
+    var backup = document.getElementById('ve-backup');
+    var notes = document.querySelectorAll('#ve-file .ve-lock__note, #ve-file .ve-lock__hint, #ve-backup > summary');
+    for (var i = 0; i < notes.length; i++) notes[i].hidden = true;
+    if (backup) backup.open = true;
+  }
+  function startSignIn() {
+    if (!M.w || !window.PARCSignIn) return;
+    window.PARCSignIn.start({
+      salt: M.salt,
+      open: function (raw, persist) {
+        return importRawKey(raw).then(function (key) {
+          return verify(key).then(function () { return keepKey(key, persist); }).then(function () { return openFile(key); });
+        });
+      }
+    });
   }
   function b64ToBytes(s) {
     var bin = atob(s), out = new Uint8Array(bin.length);
@@ -80,10 +109,13 @@
       if (!M.files || !M.files[slug]) { say('Unknown file.', true); return; }
       if (titleEl) titleEl.textContent = displayName();
       if (viewerTitle) viewerTitle.textContent = displayName();
+      if (!M.w) passphraseOnly();
       var cached = readCached();
       if (cached) {
         say('Opening…');
-        importRawKey(cached).then(openFile).catch(function () { clearCached(); say(''); });
+        importRawKey(cached).then(openFile).catch(function () { clearCached(); say(''); startSignIn(); });
+      } else {
+        startSignIn();
       }
     })
     .catch(function () { say('Could not load the file list.', true); });
@@ -96,6 +128,22 @@
           { name: 'PBKDF2', salt: b64ToBytes(M.salt), iterations: M.it, hash: 'SHA-256' },
           base, { name: 'AES-GCM', length: 256 }, true, ['decrypt']);
       });
+  }
+  /** The page key from the passphrase: the derived key itself, or the one it opens. */
+  function keyFromPassphrase(pass) {
+    return deriveKey(pass).then(function (key) {
+      if (!M.w) return key;
+      return decrypt(key, M.w).then(function (raw) { return importRawKey(bytesToB64(raw)); });
+    });
+  }
+  function keepKey(key, persist) {
+    return crypto.subtle.exportKey('raw', key).then(function (raw) {
+      var rec = JSON.stringify({ k: bytesToB64(raw), exp: Date.now() + 12 * 3600 * 1000 });
+      try {
+        sessionStorage.setItem(CACHE_KEY, rec);
+        if (persist) localStorage.setItem(CACHE_KEY, rec);
+      } catch (err) { /* private mode: it opens, but is not remembered */ }
+    });
   }
   function importRawKey(raw) {
     return crypto.subtle.importKey('raw', b64ToBytes(raw), { name: 'AES-GCM' }, true, ['decrypt']);
@@ -222,6 +270,10 @@
       .then(function (buf) {
         if (lockBox) lockBox.hidden = true;
         if (viewer) viewer.hidden = false;
+        if (M.w && window.PARCSignIn) {
+          window.PARCSignIn.opened();
+          if (relock && window.PARCSignIn.signedIn()) relock.textContent = 'Sign Out';
+        }
         document.title = displayName() + ' | PARC';
         pagesSay('Opening\u2026');
         return showPdf(buf).catch(function () {
@@ -248,25 +300,17 @@
       e.preventDefault();
       if (!M) return;
       submit.disabled = true; submit.textContent = 'Opening…';
-      say('Checking passphrase…');
+      sayPass('Checking passphrase…');
       setTimeout(function () {
-        deriveKey(input.value)
+        keyFromPassphrase(input.value)
           .then(function (key) {
-            return verify(key).then(function () {
-              return crypto.subtle.exportKey('raw', key).then(function (raw) {
-                var rec = JSON.stringify({ k: bytesToB64(raw), exp: Date.now() + 12 * 3600 * 1000 });
-                try {
-                  sessionStorage.setItem(CACHE_KEY, rec);
-                  if (remember && remember.checked) localStorage.setItem(CACHE_KEY, rec);
-                } catch (err) {}
-                return openFile(key);
-              });
-            });
+            return verify(key).then(function () { return keepKey(key, !!(remember && remember.checked)); })
+              .then(function () { return openFile(key); });
           })
           .catch(function () {
             setTimeout(function () {
-              say('Incorrect passphrase.', true);
-              submit.disabled = false; submit.textContent = 'Open file';
+              sayPass('Incorrect passphrase.', true);
+              submit.disabled = false; submit.textContent = 'Open File';
               input.value = ''; input.focus();
             }, 400);
           });
@@ -275,5 +319,8 @@
   }
 
   var relock = document.getElementById('ve-relock');
-  if (relock) relock.addEventListener('click', function () { clearCached(); location.reload(); });
+  if (relock) relock.addEventListener('click', function () {
+    if (M && M.w && window.PARCSignIn && window.PARCSignIn.signedIn()) { window.PARCSignIn.signOut(); return; }
+    clearCached(); location.reload();
+  });
 })();

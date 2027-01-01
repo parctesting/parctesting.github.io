@@ -39,6 +39,21 @@
  * second is refused with a pointer to editing. The duplicates that prompted all
  * this were one volunteer sending the form again to change a photo.
  *
+ * VE SIGN-IN (2027-01-01). One sign-in at VE Access opens the encrypted VE pages,
+ * the VE Portal and the volunteer's own team profile.
+ *   - The callsign and PIN are checked by the portal's own script, which already
+ *     refuses inactive accounts and locks a callsign for 15 minutes after 5 wrong
+ *     PINs. This Worker never stores a PIN or a sign-in.
+ *   - It stands in front of that script because the sign-in form is public and the
+ *     script's address is not: that address is only inside the encrypted portal
+ *     page. Here each try also needs the human check and counts against the
+ *     connection it came from. Never put the script's address on a public page.
+ *   - The key that opens the VE pages is worked out from VE_PAGE_SECRET and the
+ *     build's salt (pageKey, the same sum as tools/parc-lock.mjs), so each
+ *     published build has a key of its own and the secret itself never leaves.
+ *   - A signed-in volunteer changes their own profile without an edit code. The
+ *     callsign comes from the sign-in, never from the form.
+ *
  * ROUTES
  *   GET  /            published reviews (public)
  *   POST /            submit a review   (public, Turnstile + rate limited)
@@ -50,8 +65,13 @@
  *   POST /team                   add a profile, get its edit code (Turnstile)
  *   POST /team/lookup            a profile's details, given its edit code (Turnstile)
  *   POST /team/update            change a profile, given its edit code (Turnstile)
+ *   POST /team/mine              the signed-in volunteer's own profile (sign-in)
+ *        /team and /team/update also take a sign-in (token) instead of the code
  *   GET  /team/list              every profile with ids   -- requires ADMIN_KEY
  *   POST /team/moderate          delete, or reset-code    -- requires ADMIN_KEY
+ *
+ *   POST /ve/signin   callsign + PIN -> a portal sign-in and the page key (Turnstile)
+ *   POST /ve/key      a portal sign-in -> the page key for a newer build
  *
  * SETUP (see DEPLOY.md)
  *   1. Workers & Pages -> KV -> Create namespace, call it PARC_REVIEWS
@@ -60,6 +80,11 @@
  *   4. Add a secret named TURNSTILE_SECRET from the Turnstile widget
  *   5. Optional: TEAM_SUBMIT_CODE, matching data-team-code on the locked
  *      team-submit page, so only VEs can add or change team profiles
+ *   6. For VE sign-in, two more secrets. Without them the sign-in routes answer
+ *      "not available" and everything else works as before:
+ *        PORTAL_API      the VE Portal script's web-app address
+ *        VE_PAGE_SECRET  the same long random text as PARC_PAGE_SECRET in the
+ *                        VE_Scripts repository's Actions secrets
  */
 
 const ALLOWED_DOMAINS = ['parcradio.net', 'parcradio.org', 'radiotests.org', 'github.io'];
@@ -88,12 +113,18 @@ const CODE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 const MAX_CODE_FAILS_PER_DAY = 10;
 const MAX_TEAM_UPDATES_PER_DAY = 20;
 
-function originAllowed(origin) {
+/* VE sign-in. A PIN is only 6 digits, so tries are what must be scarce: this many
+   wrong ones from one connection in a day, on top of the portal's own lock on the
+   callsign. Only PARC's own sites may ask, so not github.io. */
+const VE_DOMAINS = ['parcradio.net', 'parcradio.org', 'radiotests.org'];
+const MAX_SIGNIN_FAILS_PER_DAY = 20;
+
+function originAllowed(origin, domains = ALLOWED_DOMAINS) {
   if (!origin) return false;
   if (ALLOWED_EXACT.includes(origin)) return true;
   let host;
   try { host = new URL(origin).hostname.toLowerCase(); } catch { return false; }
-  return ALLOWED_DOMAINS.some((d) => host === d || host.endsWith('.' + d));
+  return domains.some((d) => host === d || host.endsWith('.' + d));
 }
 
 function cors(origin) {
@@ -130,9 +161,12 @@ function clean(s, max) {
 const PHONE_RE = /\b\d{3}[-.\s]?\d{3}[-.\s]?\d{4}\b/;
 const EMAIL_RE = /[\w.+-]+@[\w-]+\.[\w.]+/;
 
-/** Verify a Turnstile token. Skipped when no secret is configured. */
-async function humanChecked(env, token, ip) {
-  if (!env.TURNSTILE_SECRET) return { ok: true };
+/** Verify a Turnstile token. Skipped when no secret is configured, except with
+    `strict` (VE sign-in), which never lets anyone through unchecked. */
+async function humanChecked(env, token, ip, strict = false) {
+  const unchecked = { ok: false, down: true,
+    error: 'The security check is not available. Use the VE passphrase, or try again later.' };
+  if (!env.TURNSTILE_SECRET) return strict ? unchecked : { ok: true };
   if (!token) return { ok: false, error: 'Please complete the "I am human" check and try again.' };
 
   const form = new FormData();
@@ -149,13 +183,84 @@ async function humanChecked(env, token, ip) {
     /* Cloudflare's own verifier being unreachable is not the writer's fault, and
        failing closed here would silently break the form. Turnstile has already
        run in their browser; let it through. */
-    return { ok: true };
+    return strict ? unchecked : { ok: true };
   }
 
   if (!data || data.success !== true) {
     return { ok: false, error: 'The human check did not pass. Please try again.' };
   }
   return { ok: true };
+}
+
+/* ---- VE sign-in helpers --------------------------------------------------- */
+
+const signInReady = (env) => !!(env.PORTAL_API && env.VE_PAGE_SECRET);
+
+/** Asks the portal's script. null when it did not answer, which is never the
+    same thing as a refusal. */
+async function askPortal(env, action, body) {
+  try {
+    const r = await fetch(env.PORTAL_API, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ ...body, action }),
+      redirect: 'follow',
+      signal: AbortSignal.timeout(25000),
+    });
+    const res = await r.json();
+    return res && typeof res === 'object' ? res : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whose sign-in this is: { me }, or { status, error, code }. The script refuses
+    an inactive account, a sign-in that has run out, and one older than the PIN. */
+async function whoIs(env, token) {
+  const ended = { status: 401, code: 'auth', error: 'Your sign-in has ended. Please sign in again.' };
+  const t = typeof token === 'string' ? token : '';
+  if (!/^[\w-]{8,100}$/.test(t)) return ended;
+  if (!env.PORTAL_API) return { status: 503, code: 'down', error: 'Sign-in is not available at this time.' };
+  const res = await askPortal(env, 'me', { token: t });
+  if (res && res.ok && res.user && res.user.call) {
+    return { me: { call: String(res.user.call).toUpperCase(), name: res.user.name || '', role: res.user.role || '' } };
+  }
+  if (res && res.code === 'auth') return ended;
+  return { status: 503, code: 'down', error: 'The VE Portal did not answer. Please try again in a minute.' };
+}
+
+const isSalt = (s) => typeof s === 'string' && /^[A-Za-z0-9+/]{22}==$/.test(s);
+
+/** The AES key of one published build. tools/parc-lock.mjs does the same sum. */
+async function pageKey(env, salt) {
+  const enc = new TextEncoder();
+  const k = await crypto.subtle.importKey('raw', enc.encode(env.VE_PAGE_SECRET),
+    { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const mac = new Uint8Array(await crypto.subtle.sign('HMAC', k, enc.encode(`parc-ve-pages:${salt}`)));
+  return btoa(String.fromCharCode(...mac));
+}
+
+/** The connection a try is counted against. One home or phone holds a whole IPv6
+    /64, so counting single addresses there would count nothing. */
+function connection(ip) {
+  if (!ip.includes(':')) return ip;
+  const [head, tail] = ip.toLowerCase().split('::');
+  const a = head ? head.split(':') : [];
+  const b = tail ? tail.split(':') : [];
+  const full = tail === undefined ? a : [...a, ...Array(Math.max(0, 8 - a.length - b.length)).fill('0'), ...b];
+  return full.slice(0, 4).map((x) => x.replace(/^0+(?=.)/, '')).join(':') + '::/64';
+}
+
+/* Every request here that reaches the portal's script passes this first. The
+   script runs 30 requests at a time for the whole team, so a burst of made-up
+   sign-ins from one place must not take it away from a session. It also covers
+   the minute the daily count can lag. Needs the SIGNIN_LIMIT binding
+   (wrangler-reviews.toml); without it there is no burst limit. */
+const SLOW = { code: 'slow', error: 'Too many requests. Wait one minute and try again.' };
+async function tooFast(env, request) {
+  if (!env.SIGNIN_LIMIT) return false;
+  const key = connection(request.headers.get('CF-Connecting-IP') || 'unknown');
+  return !(await env.SIGNIN_LIMIT.limit({ key })).success;
 }
 
 async function listByPrefix(kv, prefix) {
@@ -257,7 +362,8 @@ async function callsignTaken(kv, callsign, exceptId) {
 
 /** Everything a team form POST must pass before anything is read or written:
     an allowed origin, an empty honeypot, the VE submit code and the human
-    check. Returns { body, ip }, or { response } to send back as it is. */
+    check; or, in place of the last two, a VE sign-in. Returns { body, ip, me }
+    (me only when signed in), or { response } to send back as it is. */
 async function teamGate(request, env, origin, H) {
   if (!originAllowed(origin)) return { response: json({ error: 'origin not allowed' }, 403, H) };
 
@@ -265,6 +371,15 @@ async function teamGate(request, env, origin, H) {
   try { body = await request.json(); } catch { body = null; }
   if (!body || typeof body !== 'object') return { response: json({ error: 'bad request' }, 400, H) };
   if (clean(body.website, 50)) return { response: json({ ok: true }, 200, H) };
+
+  /* A VE sign-in says more than the submit code and the human check together. One
+     that no longer holds is refused here, never quietly treated as no sign-in. */
+  if (body.token !== undefined) {
+    if (await tooFast(env, request)) return { response: json(SLOW, 429, H) };
+    const who = await whoIs(env, body.token);
+    if (!who.me) return { response: json({ error: who.error, code: who.code }, who.status, H) };
+    return { body, ip: request.headers.get('CF-Connecting-IP') || 'unknown', me: who.me };
+  }
 
   /* The submit code lives only inside the AES-encrypted VE page, so holding
      it is proof of holding the VE passcode. Optional: without the secret set
@@ -454,16 +569,17 @@ export default {
          hold-for-approval build was deployed — which is exactly what happened to
          the first VE who used the form. Delete is the control now, not a flag. */
       const shown = items.map(publicMember);
-      /* canUpdate tells the VE page this Worker accepts edit codes, so it offers
-         editing only once this version is the one deployed. */
-      return json({ count: shown.length, members: shown, canUpdate: true }, 200,
+      /* canUpdate tells the VE page this Worker accepts edit codes, and signIn that
+         it accepts a VE sign-in, so the page offers only what this version can do. */
+      return json({ count: shown.length, members: shown, canUpdate: true, signIn: signInReady(env) }, 200,
         { ...H, 'cache-control': 'public, max-age=60' });
     }
 
     if (request.method === 'POST' && path === '/team') {
       const gate = await teamGate(request, env, origin, H);
       if (gate.response) return gate.response;
-      const { body, ip } = gate;
+      const { body, ip, me } = gate;
+      if (me) body.callsign = me.call;
 
       const read = readProfile(body);
       if (read.error) return json({ error: read.error }, 400, H);
@@ -492,10 +608,26 @@ export default {
         approved: true,
         at: new Date().toISOString(),
       };
+      /* A signed-in volunteer changes the profile by signing in, so there is no
+         code for them to keep. moderate-team.mjs reset-code can still issue one. */
+      if (me) {
+        await env.REVIEWS.put(`team:${id}`, JSON.stringify(record));
+        return json({ ok: true, id, member: publicMember(record),
+          message: 'Thank you. Your profile is on the team page now.' }, 200, H);
+      }
       const editCode = await issueEditCode(env.REVIEWS, record);
 
       return json({ ok: true, id, editCode,
         message: 'Thank you — you are on the team page now.' }, 200, H);
+    }
+
+    if (request.method === 'POST' && path === '/team/mine') {
+      const gate = await teamGate(request, env, origin, H);
+      if (gate.response) return gate.response;
+      if (!gate.me) return json({ error: 'Please sign in.', code: 'auth' }, 401, H);
+      const rec = await callsignTaken(env.REVIEWS, gate.me.call, null);
+      return json({ ok: true, call: gate.me.call, member: rec ? publicMember(rec) : null }, 200,
+        { ...H, 'cache-control': 'no-store' });
     }
 
     if (request.method === 'POST' && path === '/team/lookup') {
@@ -509,11 +641,18 @@ export default {
     if (request.method === 'POST' && path === '/team/update') {
       const gate = await teamGate(request, env, origin, H);
       if (gate.response) return gate.response;
-      const { body, ip } = gate;
+      const { body, ip, me } = gate;
 
-      const found = await findByCode(env.REVIEWS, body.editCode, ip);
-      if (found.error) return json({ error: found.error }, found.status, H);
-      const rec = found.rec;
+      let rec;
+      if (me) {
+        rec = await callsignTaken(env.REVIEWS, me.call, null);
+        if (!rec) return json({ error: `There is no profile for ${me.call} on the team page.` }, 404, H);
+        body.callsign = me.call;
+      } else {
+        const found = await findByCode(env.REVIEWS, body.editCode, ip);
+        if (found.error) return json({ error: found.error }, found.status, H);
+        rec = found.rec;
+      }
 
       const read = readProfile(body);
       if (read.error) return json({ error: read.error }, 400, H);
@@ -548,6 +687,57 @@ export default {
 
       return json({ ok: true, member: publicMember(next),
         message: 'Saved. Your changes will be on the team page within a minute or two.' }, 200, H);
+    }
+
+    /* ---- VE sign-in ---- */
+    if (request.method === 'POST' && (path === '/ve/signin' || path === '/ve/key')) {
+      const N = { ...H, 'cache-control': 'no-store' };
+      if (!originAllowed(origin, VE_DOMAINS)) return json({ error: 'origin not allowed' }, 403, N);
+      if (!signInReady(env)) {
+        return json({ code: 'down', error: 'Sign-in is not available at this time. Use the VE passphrase.' }, 503, N);
+      }
+      let body;
+      try { body = await request.json(); } catch { body = null; }
+      if (!body || typeof body !== 'object' || !isSalt(body.salt)) return json({ error: 'bad request' }, 400, N);
+
+      const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
+      const from = connection(ip);
+      if (await tooFast(env, request)) return json(SLOW, 429, N);
+
+      if (path === '/ve/key') {
+        const who = await whoIs(env, body.token);
+        if (!who.me) return json({ error: who.error, code: who.code }, who.status, N);
+        return json({ ok: true, key: await pageKey(env, body.salt), user: who.me }, 200, N);
+      }
+
+      const call = clean(body.call, 12).toUpperCase();
+      const pin = typeof body.pin === 'string' ? body.pin.trim() : '';
+      if (!/^[A-Z0-9]{3,10}$/.test(call) || !/^\d{4,12}$/.test(pin)) {
+        return json({ code: 'refused', error: 'Enter your callsign and your PIN of 4 to 12 digits.' }, 400, N);
+      }
+      const failKey = `rl:vesignin:${new Date().toISOString().slice(0, 10)}:${from}`;
+      const fails = Number(await env.REVIEWS.get(failKey)) || 0;
+      if (fails >= MAX_SIGNIN_FAILS_PER_DAY) {
+        return json({ code: 'locked', error: 'Too many incorrect sign-ins from this connection today. '
+          + 'Use the VE passphrase, or contact a Team Lead.' }, 429, N);
+      }
+      const human = await humanChecked(env, clean(body.turnstile, 4096), ip, true);
+      if (!human.ok) return json({ error: human.error, code: human.down ? 'down' : 'human' }, human.down ? 503 : 400, N);
+
+      const res = await askPortal(env, 'signin', { call, pin });
+      if (res && res.ok && res.token && res.user) {
+        return json({ ok: true, token: res.token, key: await pageKey(env, body.salt),
+          user: { call: res.user.call, name: res.user.name, role: res.user.role } }, 200, N);
+      }
+      /* Only the script's two refusals are passed on and counted. Anything else is
+         a fault, and must not use up a volunteer's tries. */
+      const said = res && res.ok === false ? String(res.error || '') : '';
+      const wrong = /not recognized/i.test(said), locked = /^too many tries/i.test(said);
+      if (wrong || locked) {
+        await env.REVIEWS.put(failKey, String(fails + 1), { expirationTtl: 60 * 60 * 26 });
+        return json({ code: locked ? 'locked' : 'refused', error: said }, locked ? 429 : 403, N);
+      }
+      return json({ code: 'down', error: 'The VE Portal did not answer. Try again in a minute, or use the VE passphrase.' }, 503, N);
     }
 
     if (path === '/team/list' || path === '/team/pending') {

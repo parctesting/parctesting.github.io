@@ -21,6 +21,15 @@
  *   Reusing an IV under one key breaks GCM catastrophically — hence randomBytes
  *   inside the loop, never hoisted out of it.
  *
+ * SIGN-IN (PARC_PAGE_SECRET, 2027-01-01)
+ *   With PARC_PAGE_SECRET set, a VE opens the pages with callsign and PIN:
+ *     page key = HMAC-SHA256(PARC_PAGE_SECRET, "parc-ve-pages:" + salt)
+ *   The sign-in service (worker/parc-reviews.js, pageKey) holds the same secret
+ *   and hands a signed-in VE the key of the build in front of them. The same key,
+ *   encrypted under the passphrase, is published with each page ("w"), so the
+ *   passphrase still opens everything when a VE cannot sign in.
+ *   Without PARC_PAGE_SECRET the pages open with the passphrase only, as before.
+ *
  * THREAT MODEL — be honest about this
  *   The ciphertext is public, so an attacker can guess offline at their leisure.
  *   600k iterations makes each guess expensive but a short passcode still falls
@@ -30,10 +39,11 @@
  */
 import { readFileSync, writeFileSync, readdirSync, mkdirSync, existsSync, rmSync } from 'node:fs';
 import { join, basename, extname } from 'node:path';
-import { pbkdf2Sync, randomBytes, createCipheriv } from 'node:crypto';
+import { pbkdf2Sync, randomBytes, createCipheriv, createHmac } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { VE_PAGES, VE_SHELL_META, VE_TITLES, SITE } from './site-data.mjs';
 import { buildHead, buildHeader, buildFooter, link } from './chrome.mjs';
+import { signInForm, passphraseForm } from './ve-forms.mjs';
 
 const ROOT = new URL('..', import.meta.url).pathname.replace(/\/$/, '');
 const SRC = join(ROOT, '_ve-source');
@@ -79,17 +89,8 @@ ${buildHeader(rel)}
 <section>
   <div class="ve-lock" id="ve-lock">
     <h1>Volunteer Examiner Access</h1>
-    <p class="ve-lock__hint">This page is encrypted. Enter the VE passphrase to open it.</p>
-    <form class="ve-lock__form" id="ve-form" autocomplete="off">
-      <label class="ve-lock__label" for="ve-pass">Passphrase</label>
-      <input class="ve-lock__input" id="ve-pass" name="passphrase" type="password"
-             autocomplete="current-password" autocapitalize="off" spellcheck="false" required>
-      <label class="ve-lock__remember">
-        <input type="checkbox" id="ve-remember"> Remember on this device for 12 hours
-      </label>
-      <button class="btn btn--primary" type="submit" id="ve-submit">Unlock</button>
-      <p class="ve-lock__status" id="ve-status" role="status" aria-live="polite"></p>
-    </form>
+${payload.w ? signInForm() : `    <p class="ve-lock__hint">This page is encrypted. Enter the VE passphrase to open it.</p>
+${passphraseForm()}`}
     <p class="ve-lock__foot">Not a VE? <a href="${link(rel, '/index.html')}">Return to the PARC home page</a>.
       For access, email <a href="mailto:${SITE.veEmail}">${SITE.veEmail}</a>.</p>
   </div>
@@ -101,7 +102,7 @@ ${buildFooter(rel)}
 <script type="application/json" id="ve-payload">${JSON.stringify(payload)}</script>
 <script src="${link(rel, '/js/site.js')}" defer></script>
 <script src="${link(rel, '/js/search.js')}" defer></script>
-<script src="${link(rel, '/js/ve-lock.js')}" defer></script>
+${payload.w ? `<script src="${link(rel, '/js/ve-signin.js')}" defer></script>\n` : ''}<script src="${link(rel, '/js/ve-lock.js')}" defer></script>
 </body>
 </html>
 `;
@@ -133,9 +134,16 @@ if (pass.length < 8) {
   console.warn('\n! This looks like a single short token. A 4-word passphrase is much stronger.\n');
 }
 
+const secret = process.env.PARC_PAGE_SECRET || '';
+if (secret && secret.length < 32) {
+  console.error('\nRefusing to build: PARC_PAGE_SECRET is under 32 characters.');
+  process.exit(1);
+}
+
 const salt = randomBytes(16);
-const key = pbkdf2Sync(pass, salt, ITERATIONS, 32, 'sha256');
-const base = { v: 1, salt: b64(salt), it: ITERATIONS };
+const passKey = pbkdf2Sync(pass, salt, ITERATIONS, 32, 'sha256');
+const key = secret ? createHmac('sha256', secret).update(`parc-ve-pages:${b64(salt)}`).digest() : passKey;
+const base = { v: secret ? 2 : 1, salt: b64(salt), it: ITERATIONS, ...(secret ? { w: encrypt(passKey, key) } : {}) };
 
 let pages = 0;
 for (const rel of VE_PAGES) {
@@ -177,4 +185,6 @@ writeFileSync(join(ROOT, 'js', 've-manifest.json'), JSON.stringify(manifest, nul
 
 console.log(`\nLocked ${pages} page(s) and ${docs} document(s).`);
 console.log(`PBKDF2-SHA256 x${ITERATIONS.toLocaleString()}, AES-256-GCM, new salt this build.`);
-console.log('Every VE must be given the new passphrase — the old one no longer opens anything.');
+console.log(secret ? 'The pages open with a VE sign-in, or with the passphrase.'
+  : 'PARC_PAGE_SECRET is not set: the pages open with the passphrase only, without VE sign-in.');
+console.log('If the passphrase changed, every VE who uses it must be given the new one.');

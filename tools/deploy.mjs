@@ -218,6 +218,14 @@ try {
   bad('broken internal links or unannounced new-tab links — run: node tools/check-links.mjs');
 }
 
+// VE sign-in: the Worker, the page keys and the forms still agree (nothing live is asked)
+try {
+  execFileSync('node', ['tools/check-ve-signin.mjs'], { cwd: ROOT, stdio: 'pipe' });
+  ok('VE sign-in: the Worker, the page keys and the forms agree');
+} catch {
+  bad('VE sign-in checks failed — run: node tools/check-ve-signin.mjs');
+}
+
 // Ham Radio Prep course links: every one on every page must be in site-data. The
 // study cards are hand-edited HTML, so without this a changed or mistyped link
 // would drift silently - the old "All Access Pass" button opened the Technician
