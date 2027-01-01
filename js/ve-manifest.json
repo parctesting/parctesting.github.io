@@ -1,7 +1,11 @@
 {
-  "v": 1,
-  "salt": "bW7sKTvUDEo7kPWVgejPuA==",
+  "v": 2,
+  "salt": "0BPhSvFyNUTbXLJP8xlLtg==",
   "it": 600000,
+  "w": {
+    "iv": "uufovZaToklKOmFc",
+    "ct": "e2jr0tzC9pLdSra7nkjDJoUG4aohoCHXW1KpNt0XoXABUXdf5w7AMObT3DCdVwu0"
+  },
   "files": {
     "parc-handbook1": {
       "name": "PARC Handbook1.pdf",
@@ -13,7 +17,7 @@
     }
   },
   "verify": {
-    "iv": "ml/yDbDLs+CEyxbA",
-    "ct": "CqOkid1k1qow5nszPRcgkIkEbZ4ksuxHNs4="
+    "iv": "rWakcnVMFrQU+H/T",
+    "ct": "ArcqNIMDWODEJFjbciR5RTfo+75BcO4yn60="
   }
 }
