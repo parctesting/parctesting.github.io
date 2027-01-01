@@ -21,6 +21,11 @@
  * from its own repository. It appears only once the Worker's team list says
  * canUpdate, so the page never offers an edit the deployed Worker cannot make.
  *
+ * Signed in (2027-01-01): a volunteer who signed in at VE Access, or in the VE
+ * Portal, gets their own profile at once, with no edit code and no human check. The
+ * Worker takes the callsign from the sign-in, so the form only shows it. Edit codes
+ * remain for anyone who opened the page with the VE passphrase.
+ *
  * This one file drives both pages: the public list, and the locked form.
  */
 (function () {
@@ -59,6 +64,7 @@
   var mode = 'add';
   var loaded = null;       // the profile being updated, once its code has been checked
   var loadedCode = '';
+  var signed = '';         // the callsign of the signed-in volunteer whose profile this is
   var fieldsFromProfile = false;
   var fields = null, modeBox = null, codeInput = null, remembered = null;
   var removedNote = null, keepPhoto = null, codeBox = null, codeValue = null, copyBtn = null;
@@ -315,6 +321,7 @@
 
   function showLabel() {
     if (!submit) return;
+    if (signed) { submit.textContent = loaded ? 'Save Changes' : 'Add My Profile'; return; }
     submit.textContent = mode === 'add' ? SEND_LABEL : (loaded ? 'Save Changes' : 'Load My Profile');
   }
   function showStep() {
@@ -398,6 +405,22 @@
     });
   }
 
+  function buildRemovedNote() {
+    if (removedNote) return;
+    removedNote = document.createElement('p');
+    removedNote.className = 'review-hint team-photo-removed';
+    removedNote.hidden = true;
+    removedNote.innerHTML = 'Your photo will be removed from the team page when you save. '
+      + '<button type="button" class="team-link-btn">Keep My Photo</button>';
+    fields.appendChild(removedNote);
+    keepPhoto = removedNote.querySelector('button');
+    keepPhoto.addEventListener('click', function () {
+      removePhoto = false;
+      showPhoto();
+      if (previewClear) previewClear.focus();
+    });
+  }
+
   function buildEditing() {
     if (modeBox || !fields || !submit) return;
 
@@ -446,29 +469,63 @@
       codeInput.focus();
     });
 
-    removedNote = document.createElement('p');
-    removedNote.className = 'review-hint team-photo-removed';
-    removedNote.hidden = true;
-    removedNote.innerHTML = 'Your photo will be removed from the team page when you save. '
-      + '<button type="button" class="team-link-btn">Keep My Photo</button>';
-    fields.appendChild(removedNote);
-    keepPhoto = removedNote.querySelector('button');
-    keepPhoto.addEventListener('click', function () {
-      removePhoto = false;
-      showPhoto();
-      if (previewClear) previewClear.focus();
-    });
-
+    buildRemovedNote();
     buildCodeBox();
   }
 
-  /* Only offer updating once the Worker in Cloudflare can do it. */
+  /* ---- signed in ---------------------------------------------------------- */
+  /* The VE Portal's sign-in, under the name and in the form the portal keeps it. */
+  var TOKEN_KEY = 'vp-token';
+  function signInToken() {
+    var v = null;
+    try { v = JSON.parse(window.sessionStorage.getItem(TOKEN_KEY) || 'null'); } catch (e) {}
+    if (!v) { try { v = JSON.parse(window.localStorage.getItem(TOKEN_KEY) || 'null'); } catch (e) {} }
+    return v ? String(v) : '';
+  }
+
+  /** The signed-in volunteer's own profile, or a new one under their callsign. */
+  function useSignIn(call, member) {
+    signed = call;
+    var who = document.createElement('p');
+    who.className = 'callout team-signed';
+    who.innerHTML = 'Signed in as <strong>' + esc(call) + '</strong>. '
+      + (member ? 'Your current profile is shown below.' : 'There is no profile for this callsign on the Our Team page yet.');
+    form.parentNode.insertBefore(who, form);
+    var cs = document.getElementById('team-callsign');
+    cs.readOnly = true;
+    var opt = form.querySelector('label[for="team-callsign"] .review-optional');
+    if (opt) opt.textContent = '(from your sign-in)';
+    if (tsBox) tsBox.hidden = true;
+    buildRemovedNote();
+    if (member) { loaded = member; fillFields(member); }
+    cs.value = call;
+    showLabel();
+  }
+
+  /* Only offer what the Worker in Cloudflare can do: a sign-in, then edit codes. */
   function offerEditing() {
-    if (!fields || !ENDPOINT || !window.fetch) return;
+    if (!fields || !ENDPOINT || !window.fetch) { initTurnstile(); return; }
+    var t = signInToken();
+    if (t) { submit.disabled = true; say('', 'Loading your profile…'); }
+    else initTurnstile();
+    var byCode = function (d, msg) {
+      if (t) { submit.disabled = false; initTurnstile(); say(msg ? 'error' : '', msg || ''); }
+      if (d && d.canUpdate) buildEditing();
+    };
     fetch(ENDPOINT + '/team')
       .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (d) { if (d && d.canUpdate) buildEditing(); })
-      .catch(function () { /* the form adds profiles exactly as before */ });
+      .then(function (d) {
+        if (!t || !d || !d.signIn) { byCode(d); return; }
+        return fetch(ENDPOINT + '/team/mine', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: t }),
+        }).then(function (r) { return r.json(); }, function () { return {}; }).then(function (m) {
+          if (!m.ok || !m.call) { byCode(d, (m.error || 'Your profile could not be loaded with your sign-in.') + ' An edit code may be used instead.'); return; }
+          submit.disabled = false;
+          say('', '');
+          useSignIn(m.call, m.member);
+        });
+      })
+      .catch(function () { byCode(null); /* the form adds profiles exactly as before */ });
   }
 
   /* ---- sending ----------------------------------------------------------- */
@@ -482,12 +539,12 @@
   }
 
   function send(path, payload, label, done) {
-    busy(true, turnstileToken() || !SITEKEY ? label : 'Checking…');
-    whenTokenReady(function () {
+    busy(true, signed || turnstileToken() || !SITEKEY ? label : 'Checking…');
+    (signed ? function (then) { then(); } : whenTokenReady)(function () {
       submit.textContent = label;
-      payload.code = CODE;
       payload.website = document.getElementById('team-website').value;
-      payload.turnstile = turnstileToken();
+      if (signed) payload.token = signInToken();
+      else { payload.code = CODE; payload.turnstile = turnstileToken(); }
       fetch(ENDPOINT + path, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -531,6 +588,12 @@
     p.photo = photoData;
     send('/team', p, 'Sending…', function (res) {
       if (!res.ok) { say('error', res.d.error || 'The profile could not be submitted. Try again.'); return; }
+      if (signed && res.d.member) {
+        loaded = res.d.member;
+        keepSent(p.photo, false);
+        say('ok', res.d.message || 'Your profile has been published on the Our Team page.');
+        return;
+      }
       form.reset();
       clearFields();
       say('ok', res.d.message || 'Thank you. Your profile has been published on the Our Team page.');
@@ -568,13 +631,24 @@
     });
   }
 
+  /** The form after a save: what the team page now holds. Keeps showing the photo
+      just sent rather than fetch it straight back. */
+  function keepSent(sentPhoto, sentRemove) {
+    fillText(loaded);
+    if (sentPhoto) currentPhoto = sentPhoto;
+    else if (sentRemove) currentPhoto = '';
+    photoData = ''; removePhoto = false;
+    if (fileInput) fileInput.value = '';
+    showPhoto();
+  }
+
   function saveProfile() {
     var p = profileFields();
     if (!p) return;
     say('', '');
     var sentPhoto = photoData;
     var sentRemove = removePhoto && !photoData;
-    p.editCode = loadedCode;
+    if (!signed) p.editCode = loadedCode;
     p.photo = sentPhoto;
     p.removePhoto = sentRemove;
     send('/team/update', p, 'Saving…', function (res) {
@@ -583,13 +657,7 @@
         return;
       }
       loaded = res.d.member;
-      fillText(loaded);
-      // Keep showing the photo just sent rather than fetch it straight back.
-      if (sentPhoto) currentPhoto = sentPhoto;
-      else if (sentRemove) currentPhoto = '';
-      photoData = ''; removePhoto = false;
-      if (fileInput) fileInput.value = '';
-      showPhoto();
+      keepSent(sentPhoto, sentRemove);
       say('ok', res.d.message || 'Your changes have been saved.');
     });
   }
@@ -599,12 +667,13 @@
     form.addEventListener('submit', function (e) {
       e.preventDefault();
       if (submit.disabled) return;
+      if (signed) { if (loaded) saveProfile(); else addProfile(); return; }
       if (mode === 'update') { if (loaded) saveProfile(); else lookupProfile(); return; }
       addProfile();
     });
   }
 
-  initTurnstile();
   load();
-  offerEditing();
+  if (form) offerEditing();
+  else initTurnstile();
 })();

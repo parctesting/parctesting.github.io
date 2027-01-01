@@ -10,6 +10,11 @@
  * move between script pages during a session. The cache key includes the build
  * salt, so re-running tools/parc-lock.mjs invalidates every cached key
  * automatically and everyone is prompted again.
+ *
+ * Since 2027-01-01 a build can also be opened by signing in with callsign and PIN
+ * (js/ve-signin.js). Such a build has a key of its own, and carries that key
+ * encrypted under the passphrase ("w"), so both ways end with the same key. A
+ * build without "w" opens with the passphrase only, exactly as before.
  */
 (function () {
   'use strict';
@@ -60,6 +65,15 @@
           base, { name: 'AES-GCM', length: 256 }, true, ['decrypt']
         );
       });
+  }
+
+  /** The page key from the passphrase: the derived key itself, or the one it opens. */
+  function keyFromPassphrase(pass) {
+    return deriveKey(pass).then(function (key) {
+      if (!P.w) return key;
+      return crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64ToBytes(P.w.iv) }, key, b64ToBytes(P.w.ct))
+        .then(function (raw) { return importRawKey(bytesToB64(raw)); });
+    });
   }
 
   function importRawKey(rawB64) {
@@ -136,7 +150,7 @@
     var shellScripts = document.querySelectorAll('script[src]');
     for (j = 0; j < shellScripts.length; j++) {
       var src = shellScripts[j].getAttribute('src'), name = src.split('/').pop();
-      if (have[name] || name === 've-lock.js') continue;
+      if (have[name] || name === 've-lock.js' || name === 've-signin.js') continue;
       var add = doc.createElement('script');
       add.src = src;
       doc.body.appendChild(add);
@@ -165,7 +179,7 @@
     bar.className = 've-bar no-print';
     bar.innerHTML =
       '<span class="ve-bar__label">VE material \u2014 not for public distribution</span>' +
-      '<button type="button" class="ve-bar__lock" id="ve-relock">Lock</button>';
+      '<button type="button" class="ve-bar__lock" id="ve-relock">' + (signedIn() ? 'Sign Out' : 'Lock') + '</button>';
     doc.body.insertBefore(bar, doc.body.firstChild);
 
     document.replaceChild(
@@ -184,8 +198,15 @@
     }
 
     var btn = document.getElementById('ve-relock');
-    if (btn) btn.addEventListener('click', function () { clearCached(); location.reload(); });
+    if (btn) btn.addEventListener('click', function () {
+      if (signedIn()) { window.PARCSignIn.signOut(); return; }
+      clearCached(); location.reload();
+    });
+    if (P.w && window.PARCSignIn) window.PARCSignIn.opened();
   }
+
+  /** Signed in, on a build that takes a sign-in: one sign-out then ends everything. */
+  function signedIn() { return !!(P.w && window.PARCSignIn && window.PARCSignIn.signedIn()); }
 
   /** Imported <script> elements never execute. Re-create them so the site
    *  chrome (js/site.js: mobile menu, dropdowns) still works once unlocked. */
@@ -193,7 +214,7 @@
     var olds = document.querySelectorAll('script');
     for (var i = 0; i < olds.length; i++) {
       var o = olds[i];
-      if (o.id === 've-payload' || (o.src && o.src.indexOf('ve-lock.js') !== -1)) continue;
+      if (o.id === 've-payload' || (o.src && /ve-(lock|signin)\.js/.test(o.src))) continue;
       var s = document.createElement('script');
       for (var j = 0; j < o.attributes.length; j++) {
         s.setAttribute(o.attributes[j].name, o.attributes[j].value);
@@ -209,6 +230,21 @@
     if (input) { input.value = ''; input.focus(); }
   }
 
+  /** The sign-in form, on builds that take one. */
+  function startSignIn() {
+    if (!P.w || !window.PARCSignIn) return;
+    window.PARCSignIn.start({
+      salt: P.salt,
+      open: function (raw, persist) {
+        return importRawKey(raw).then(function (key) {
+          return decryptPage(key).then(function (html) {
+            return cacheKey(key, persist).then(function () { render(html); });
+          });
+        });
+      }
+    });
+  }
+
   /* --- auto-unlock from a cached key --- */
   var cached = readCached();
   if (cached) {
@@ -216,7 +252,10 @@
     importRawKey(cached).then(decryptPage).then(render).catch(function () {
       clearCached();
       say('');
+      startSignIn();
     });
+  } else {
+    startSignIn();
   }
 
   /* --- manual unlock --- */
@@ -231,7 +270,7 @@
 
       // Yield first so the button state paints before PBKDF2 blocks the thread.
       setTimeout(function () {
-        deriveKey(pass).then(function (key) {
+        keyFromPassphrase(pass).then(function (key) {
           return decryptPage(key).then(function (html) {
             return cacheKey(key, remember && remember.checked).then(function () { render(html); });
           });
@@ -247,6 +286,7 @@
        page anyway. */
     var top = true;
     try { top = window.self === window.top; } catch (e) { top = false; }
-    if (input && top && !cached) input.focus();
+    var first = (P.w && document.getElementById('ve-call')) || input;
+    if (first && top && !cached && !signedIn()) first.focus();
   }
 })();

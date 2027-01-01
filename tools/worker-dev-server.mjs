@@ -7,6 +7,9 @@
  *   node tools/worker-dev-server.mjs            # Turnstile off, no submit code
  *   WITH_TURNSTILE=1 node tools/worker-dev-server.mjs
  *   TEAM_CODE=ve-code node tools/worker-dev-server.mjs
+ *   PORTAL_API=http://127.0.0.1:9000/api VE_PAGE_SECRET=<32+ characters> \
+ *     WITH_TURNSTILE=1 node tools/worker-dev-server.mjs   # VE sign-in, against a test portal
+ *   PORT=8124 ...                                          # another port
  *
  * Then point a page at it:
  *   node tools/set-reviews-url.mjs http://127.0.0.1:8123
@@ -43,12 +46,16 @@ const env = {
      endpoint is exercised rather than a stand-in. 2x00…AA always fails. */
   TURNSTILE_SECRET: process.env.WITH_TURNSTILE
     ? '1x0000000000000000000000000000000AA' : undefined,
+  /* A test portal only. Never the live script's address. */
+  PORTAL_API: process.env.PORTAL_API || undefined,
+  VE_PAGE_SECRET: process.env.VE_PAGE_SECRET || undefined,
 };
+const PORT = Number(process.env.PORT) || 8123;
 
 createServer(async (req, res) => {
   const chunks = [];
   for await (const c of req) chunks.push(c);
-  const request = new Request(`http://127.0.0.1:8123${req.url}`, {
+  const request = new Request(`http://127.0.0.1:${PORT}${req.url}`, {
     method: req.method,
     headers: { ...req.headers, 'CF-Connecting-IP': req.headers['x-test-ip'] || '203.0.113.9' },
     body: chunks.length ? Buffer.concat(chunks) : undefined,
@@ -56,9 +63,10 @@ createServer(async (req, res) => {
   const out = await worker.fetch(request, env);
   res.writeHead(out.status, Object.fromEntries(out.headers));
   res.end(Buffer.from(await out.arrayBuffer()));
-}).listen(8123, '127.0.0.1', () => {
-  console.log('worker dev server: http://127.0.0.1:8123');
+}).listen(PORT, '127.0.0.1', () => {
+  console.log(`worker dev server: http://127.0.0.1:${PORT}`);
   console.log(`  admin key      : ${env.ADMIN_KEY}`);
   console.log(`  turnstile      : ${env.TURNSTILE_SECRET ? 'on (always passes)' : 'off'}`);
+  console.log(`  VE sign-in     : ${env.PORTAL_API && env.VE_PAGE_SECRET ? 'on' : 'off'}`);
   console.log(`  team submit code: ${env.TEAM_SUBMIT_CODE || '(none — gate open)'}`);
 });

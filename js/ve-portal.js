@@ -40,7 +40,12 @@
   if (!main) return;
 
   var API = (main.getAttribute('data-api') || '').trim();
-  var DEMO = !API;
+  /*
+   * The alpha site's portal is always on sample data, to look at new work before the live script has it (owner,
+   * 2026-12-28). It never calls the script, and what it stores has names of its own. On a test computer: ?sample=1.
+   */
+  var SAMPLE = /(^|\.)radiotests\.org$/.test(location.hostname) || (location.hostname === '127.0.0.1' && /[?&]sample=1(&|$)/.test(location.search));
+  var DEMO = !API || SAMPLE;
   // Super Admin (owner, 2026-12-15; was "Admin Plus"): every Overlord function; the Overlord keeps the highest override authority.
   var ROLES = ['VE', 'Team Lead', 'Admin', 'Super Admin', 'Overlord'];
   /*
@@ -56,6 +61,7 @@
     'superadmin': 'Super Admin', 'rooms.set': 'Super Admin', 'rooms.move': 'Super Admin', 'rooms.readyClear': 'Super Admin',
     'roles.manage': 'Super Admin', 've.password': 'Super Admin', 'history': 'Super Admin', 'exam.override.superadmin': 'Super Admin',
     'layout.main': 'Super Admin', 'alarm.brief': 'Super Admin',
+    'recognition': 'Overlord',   // milestones and certificates (2026-12-28)
     'exam.override.any': 'Overlord'
   };
   var ROLE_ALIAS = { 'Admin Plus': 'Super Admin' };
@@ -118,6 +124,19 @@
       return { exam: x.exam, score: +x.score, out: +x.out, secs: +x.elapsed || 0, passed: +x.score >= EXAMS[x.exam].pass, date: x.date, slot: x.slot, started: x.started };
     }).sort(function (a, b) { return a.started < b.started ? -1 : 1; });
   }
+  // My Recognition: the 50 states, and the places shown beside them. Keep in step with ve_states.py.
+  var US_STATES = {
+    AL: 'Alabama', AK: 'Alaska', AZ: 'Arizona', AR: 'Arkansas', CA: 'California', CO: 'Colorado', CT: 'Connecticut',
+    DE: 'Delaware', FL: 'Florida', GA: 'Georgia', HI: 'Hawaii', ID: 'Idaho', IL: 'Illinois', IN: 'Indiana', IA: 'Iowa',
+    KS: 'Kansas', KY: 'Kentucky', LA: 'Louisiana', ME: 'Maine', MD: 'Maryland', MA: 'Massachusetts', MI: 'Michigan',
+    MN: 'Minnesota', MS: 'Mississippi', MO: 'Missouri', MT: 'Montana', NE: 'Nebraska', NV: 'Nevada', NH: 'New Hampshire',
+    NJ: 'New Jersey', NM: 'New Mexico', NY: 'New York', NC: 'North Carolina', ND: 'North Dakota', OH: 'Ohio', OK: 'Oklahoma',
+    OR: 'Oregon', PA: 'Pennsylvania', RI: 'Rhode Island', SC: 'South Carolina', SD: 'South Dakota', TN: 'Tennessee',
+    TX: 'Texas', UT: 'Utah', VT: 'Vermont', VA: 'Virginia', WA: 'Washington', WV: 'West Virginia', WI: 'Wisconsin',
+    WY: 'Wyoming' };
+  var US_ALSO = {
+    DC: 'District of Columbia', PR: 'Puerto Rico', GU: 'Guam', VI: 'U.S. Virgin Islands', AS: 'American Samoa',
+    MP: 'Northern Mariana Islands', AA: 'Armed Forces Americas', AE: 'Armed Forces Europe', AP: 'Armed Forces Pacific' };
   function can(feature, role) {
     var r = role || (me && me.role);
     return !!r && ROLES.indexOf(ROLE_ALIAS[r] || r) >= ROLES.indexOf(PERMS[feature]);
@@ -390,10 +409,11 @@
   }
 
   /* ------------------------------------------------------------------ store */
+  var KEEP = SAMPLE ? 'sample:' : '';
   var store = {
-    get: function (area, k, d) { try { var v = area.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
-    set: function (area, k, v) { try { area.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } },
-    del: function (area, k) { try { area.removeItem(k); } catch (e) {} }
+    get: function (area, k, d) { try { var v = area.getItem(KEEP + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
+    set: function (area, k, v) { try { area.setItem(KEEP + k, JSON.stringify(v)); return true; } catch (e) { return false; } },
+    del: function (area, k) { try { area.removeItem(KEEP + k); } catch (e) {} }
   };
   var LS = window.localStorage, SS = window.sessionStorage;
   var settings = store.get(LS, 'vp-settings', { telegram: '', zoom: '', size: 'normal', remember: true });
@@ -413,7 +433,7 @@
   // Every change is recorded with the VE who made it. The server does this for
   // the live portal; the demo keeps the same log in this browser.
   var READ_ONLY = { 'me': 1, 'profile.get': 1, 'history.list': 1, 'schedule.list': 1, 'results.list': 1, 'phonebook.list': 1, 'manifest.list': 1, 'pageout.list': 1,
-    'session.roster': 1, 'exam.crew': 1, 'obs.list': 1, 'replacement.list': 1, 'retest.list': 1, 'activity.list': 1, 'exam.timer': 1, 'exam.elig': 1, 'exam.records': 1, 'dispositions.list': 1, 'pulse': 1 };
+    'session.roster': 1, 'exam.crew': 1, 'obs.list': 1, 'replacement.list': 1, 'retest.list': 1, 'activity.list': 1, 'exam.timer': 1, 'exam.elig': 1, 'exam.records': 1, 'dispositions.list': 1, 'pulse': 1, 'recognition.get': 1, 'recognition.list': 1 };
   function auditText(a, r) {
     var rec = r.rec || {}, v = r.ve || {}, p = r.pageout || {}, sq = function (x) { return String(x || '').replace(/^OTHER:/, ''); };
     switch (a) {
@@ -438,6 +458,8 @@
       case 'session.addve':   return ['Add VE', r.call + ' · ' + r.date + ' ' + r.slot + (r.applicant ? ' - ' + r.applicant : '')];
       case 'exam.authorize':  return ['Authorize in ExamTools', [r.applicant, r.room, r.date + ' ' + r.slot].filter(Boolean).join(' · ')];
       case 'session.removeve': return ['Removed VE from session', r.call + ' · ' + r.date + ' ' + r.slot];
+      case 'recognition.certificate': return ['Created certificate', r.call + ' · ' + r.title];
+      case 'session.setve':   return ['Changed VE room and function', r.call + ' · ' + r.date + ' ' + r.slot + ' · ' + r.room + ' ' + r.func];
       case 'exam.assign':     return [r.loaded ? 'Joined exam crew' : 'Exam function', [r.call || 'self', r.applicant, r.func, r.room].filter(Boolean).join(' · ')];
       case 'results.reset':   return ['Reset exam (as if never run)', r._prior || r.applicant || ''];
       case 'exam.left':       return [r.dir === 'out' ? 'Marked VE left' : 'Marked VE returned', r.call];
@@ -937,7 +959,7 @@
       db.sessionVes.forEach(function (x) {
         if (x.date < from || x.date > to || x.absent) return;
         var mv = db.manifest.filter(function (v) { return v.call === x.call; })[0];
-        (svs[x.date + '|' + x.slot] = svs[x.date + '|' + x.slot] || []).push({ call: x.call, name: mv ? mv.name : '', room: x.room || '', func: x.func || '', checkin: x.checkin || '' });
+        (svs[x.date + '|' + x.slot] = svs[x.date + '|' + x.slot] || []).push({ call: x.call, name: mv ? mv.name : '', room: x.room || '', func: x.func || '', checkin: x.checkin || '', set: x.set || undefined });
       });
       return { ok: true, sessionVes: svs, stopped: (db.stops || {})[me.call] || null, stops: rank(me.role) >= 2 ? db.stops || {} : undefined, rooms: d.slot ? demoRooms(db, d.roomsDate || from, d.slot) : undefined, bookings: list.map(function (b) {
         var pl = (db.pulls || []).filter(function (x) { return x.bookingId === b.id && x.date === b.date; }).pop();
@@ -964,7 +986,10 @@
     if (action === 'session.checkin') {
       var sv = db.sessionVes.filter(function (x) { return x.date === d.date && x.slot === d.slot && x.call === me.call; })[0];
       if (!sv) { sv = { date: d.date, slot: d.slot, call: me.call, addedBy: me.call, checkin: new Date().toISOString() }; db.sessionVes.push(sv); }
-      sv.func = funcList(d.func).join('+'); sv.room = d.room; demoSave(db); return { ok: true };
+      if (sv.set && d.seen !== sv.set.at) { demoSave(db); return { ok: true, set: sv.set }; }   // as checkin_ does
+      sv.func = funcList(d.func).join('+'); sv.room = d.room;
+      if (sv.set && (sv.set.room !== sv.room || sv.set.func !== sv.func)) sv.set = null;
+      demoSave(db); return { ok: true };
     }
     var DEMO_ET_PROTECTED = ['KD0XAJ'];
     if (action === 'session.roster') {
@@ -1014,6 +1039,38 @@
       demoNeed('Admin');
       db.sessionVes = db.sessionVes.filter(function (x) { return !(x.date === d.date && x.slot === d.slot && x.call === d.call); });
       demoSave(db); return { ok: true };
+    }
+    if (action === 'session.setve') {
+      demoNeed('Admin');
+      var sw = db.sessionVes.filter(function (x) { return x.date === d.date && x.slot === d.slot && x.call === d.call; })[0];
+      if (!sw) throw new Error(d.call + ' is not on the VE list of this session. Refresh the board.');
+      if (sw.absent) throw new Error(d.call + ' is marked absent. Select Mark Present first.');
+      sw.room = d.room; sw.func = funcList(d.func).join('+'); sw.sign = false;
+      sw.set = { room: sw.room, func: sw.func, by: me.call, name: me.name, at: new Date().toISOString() };
+      sw.setBy = me.call; sw.setAt = sw.set.at;
+      demoSave(db); return { ok: true };
+    }
+    if (action === 'recognition.list') {
+      demoNeed('Overlord');
+      var msV = db.manifest.filter(function (x) { return x.status !== 'Inactive'; }), msAgo = function (n) { return centralDate(new Date(Date.now() - n * 864e5)); };
+      return { ok: true, updated: new Date().toISOString(), certificates: (db.certs || []).slice().reverse(), ves: msV.map(function (x) { return { call: x.call, name: x.name }; }),
+        milestones: [['50', 3], ['Y25', 6], ['S1000', 9], ['H10', 15], ['50-2026', 21], ['X25', 40], ['S100', 60], ['S250', 200]].map(function (x, i) {
+          var ve = msV[i % msV.length]; return { id: ve.call + '|' + x[0], call: ve.call, name: ve.name, active: true, award: x[0], date: msAgo(x[1]) }; }) };
+    }
+    if (action === 'recognition.certificate') {
+      demoNeed('Overlord');
+      var ct = { id: String(Date.now()), at: new Date().toISOString(), by: me.call, byName: me.name, call: d.call, name: d.name, title: d.title, text: d.text, date: d.date, milestone: d.milestone || '' };
+      (db.certs = db.certs || []).push(ct); demoSave(db); return { ok: true, certificate: ct };
+    }
+    if (action === 'recognition.get') {
+      // Made-up counts: every state but four, over three years.
+      var recS = {};
+      Object.keys(US_STATES).forEach(function (c, i) {
+        if (['DE', 'ND', 'RI', 'WY'].indexOf(c) >= 0) return;
+        recS[c] = {}; ['2024', '2025', '2026'].forEach(function (y, j) { if ((i + j) % 3) recS[c][y] = [1 + (i * 7 + j) % 9, '0' + (1 + (i + j) % 9) + '-1' + (i % 9)]; });
+      });
+      recS.PR = { '2025': [2, '03-14'] }; recS['+Y'] = { '2025': [19, '02-02'], '2026': [23, '01-09'] }; recS['+H'] = { '2026': [4, '12-20'] };
+      return { ok: true, states: recS, updated: new Date().toISOString() };
     }
     if (action === 'rooms.set') {
       demoNeed('Admin');
@@ -1655,6 +1712,7 @@
     else selectTab(current);
     if (rank(me.role) >= 1) refreshBoardCount();
     if (rank(me.role) >= 2) refreshManifestCount();
+    if (can('recognition')) loadMilestones();   // the count on the tab
     // Everyone starts as VELP (owner, 2026-12-09) until they choose another function.
     if (!myPick.get()) { myPick.set('VELP'); onMyFunc(); }
     pickLocalTz(); tick();
@@ -1692,7 +1750,22 @@
       showSignedIn(); loginDefaults();
     }).catch(function (err) { say($('vp-signin-status'), err.message, 'error'); });
   });
-  $('vp-signout').addEventListener('click', function () { logEvent('signout', 'Signed out', ''); signOut(); });
+  /*
+   * One sign-in opens the VE pages, the portal and the team profile (js/ve-signin.js, 2027-01-01), so
+   * choosing Sign Out ends all of it, here and in the VE's other open VE pages, and this page locks.
+   * A sign-in that merely runs out does not: the script someone is reading aloud must stay on screen.
+   * On a page opened without VE sign-in (an older build) Sign Out ends the portal's sign-in only.
+   */
+  function signOutAll() {
+    var one = !DEMO && window.PARCSignIn && window.PARCSignIn.signOut, sent = null;
+    if (me) sent = call('log', { event: 'signout', what: 'Signed out', details: '' }).catch(function () {});
+    signOut();
+    if (!one) return;
+    say($('vp-signin-status'), 'Signing out…');
+    // The Activity Log entry is on its way; leave at once when it is in, or after 1.5 seconds.
+    Promise.race([sent || Promise.resolve(), new Promise(function (ok) { setTimeout(ok, 1500); })]).then(one);
+  }
+  $('vp-signout').addEventListener('click', signOutAll);
 
   $('vp-viewas-role').addEventListener('change', function () {
     var want = $('vp-viewas-role').value, was = me ? me.role : '';
@@ -1774,6 +1847,75 @@
   })();
 
   /*
+   * My Recognition (owner, 2026-12-28: "special recognition for VEs where they can see if they have worked all
+   * 50 states and which ones are left"). The bot reads the signatures on ExamTools every night (ve_states.py);
+   * a VE is given their own record only. Added from here, like History, so the page needs no change.
+   */
+  (function addRecognitionTab() {
+    if ($('tab-recognition') || !$('tab-profile')) return;
+    $('tab-profile').insertAdjacentHTML('beforebegin', '<button type="button" class="vp-tab" role="tab" id="tab-recognition" aria-controls="panel-recognition" aria-selected="false" data-min-role="VE" hidden>My Recognition</button>');
+    $('panel-profile').insertAdjacentHTML('beforebegin',
+      '<section class="vp-panel" id="panel-recognition" role="tabpanel" aria-labelledby="tab-recognition" tabindex="-1" hidden>' +
+      '<div class="dash-card vp-rec"><div class="dash-card__head"><h2>My Recognition</h2><span class="vp-sync" id="vp-rec-sync" role="status" aria-live="polite"></span></div>' +
+        '<div class="vp-rec__top"><h3 id="vp-rec-h">Worked All States PARC (WASP)</h3>' +
+          '<div class="vp-field"><label class="dash-label" for="vp-rec-year">Period</label><select class="dash-input dash-select" id="vp-rec-year"><option value="">All Years</option></select></div></div>' +
+        '<div id="vp-rec-body"></div>' +
+        '<p class="dash-hint">A state counts when you signed for an applicant whose address is in that state. The record comes from the signatures in ExamTools since 2020 and is updated every night. ' +
+          'Records from the earlier years may be incomplete. Other VEs do not see your record. PARC Overlords see the milestones you reach.</p></div></section>');
+  })();
+  /*
+   * Milestones and certificates (owner, 2026-12-28: "something on the overlord page so we can create certificates
+   * to surprise folks and see when people hit the milestones"). Overlords only, here and on the server, and
+   * certificates are left out of the Activity Log everyone else reads.
+   */
+  (function addMilestonesTab() {
+    var after = $('tab-history') || $('tab-activity');
+    if ($('tab-milestones') || !after) return;
+    after.insertAdjacentHTML('afterend', '<button type="button" class="vp-tab" role="tab" id="tab-milestones" aria-controls="panel-milestones" aria-selected="false" data-min-role="Overlord" hidden>Milestones <span class="vp-count" id="vp-ms-count"></span></button>');
+    ($('panel-history') || $('panel-activity')).insertAdjacentHTML('afterend',
+      '<section class="vp-panel" id="panel-milestones" role="tabpanel" aria-labelledby="tab-milestones" tabindex="-1" hidden>' +
+      '<div class="vp-toolbar">' +
+        '<div class="vp-field"><label class="dash-label" for="vp-ms-when">Reached</label><select class="dash-input dash-select" id="vp-ms-when">' +
+          '<option value="30">Last 30 Days</option><option value="90">Last 90 Days</option><option value="365">Last 12 Months</option><option value="">All Dates</option></select></div>' +
+        '<div class="vp-field"><label class="dash-label" for="vp-ms-award">Milestone</label><select class="dash-input dash-select" id="vp-ms-award">' +
+          '<option value="">All Milestones</option><option value="50">Worked All States PARC (WASP)</option><option value="50-">WASP in One Year</option><option value="S">Applicants Signed For</option>' +
+          '<option value="Y">Youth</option><option value="H">HandiHam</option><option value="X">PARC DX</option></select></div>' +
+        '<div class="vp-field"><label class="dash-label" for="vp-ms-cert">Certificate</label><select class="dash-input dash-select" id="vp-ms-cert">' +
+          '<option value="">All</option><option value="no">Not Created</option><option value="yes">Created</option></select></div>' +
+        '<div class="vp-field" style="flex:1 1 12rem"><label class="dash-label" for="vp-ms-q">Search</label>' +
+          '<input class="dash-input" id="vp-ms-q" type="search" placeholder="Callsign or name" autocomplete="off"></div>' +
+        '<div class="vp-toolbar__end"><span class="vp-sync" id="vp-ms-sync" role="status" aria-live="polite"></span>' +
+          '<button type="button" class="btn" id="vp-ms-refresh">Refresh</button><button type="button" class="btn btn--primary" id="vp-ms-other">Create Other Certificate</button></div>' +
+      '</div>' +
+      '<div class="dash-card"><div class="dash-card__head"><h2 id="vp-ms-h">VE Milestones</h2><span><span class="vp-role vp-role--overlord">Overlord view</span> <span class="dash-tag" id="vp-ms-tag"></span></span></div>' +
+        '<label class="dash-check"><input type="checkbox" id="vp-ms-former"> Include VEs who are not active on the VE Manifest</label>' +
+        '<div class="vp-table-wrap"><table class="vp-table vp-table--stack" aria-labelledby="vp-ms-h">' +
+          '<thead><tr><th scope="col">Reached</th><th scope="col">VE</th><th scope="col">Milestone</th><th scope="col">Certificate</th><th scope="col"><span class="sr-only">Action</span></th></tr></thead>' +
+          '<tbody id="vp-ms-body"></tbody></table></div>' +
+        '<p class="dash-hint">Milestones come from the signatures in ExamTools since 2020 and are updated every night. ' +
+          'Only Overlords see this page, the certificates and their entries in the Activity Log.</p></div>' +
+      '<div class="dash-card"><div class="dash-card__head"><h2 id="vp-ct-h">Certificates Created</h2></div><div id="vp-ct-list"></div></div></section>');
+    document.body.insertAdjacentHTML('beforeend',
+      '<dialog class="dash-dialog vp-dialog--wide vp-cert" id="vp-cert" aria-labelledby="vp-cert-h">' +
+        '<div class="dash-card__head"><h2 id="vp-cert-h">Create Certificate</h2></div>' +
+        '<div class="vp-cert__cols"><form id="vp-cert-form" novalidate>' +
+          '<div id="vp-cert-pickbox"><label class="dash-label" for="vp-cert-pick">VE</label><select class="dash-input dash-select" id="vp-cert-pick"></select></div>' +
+          '<label class="dash-label" for="vp-cert-design">Design</label><select class="dash-input dash-select" id="vp-cert-design"><option value="">Standard</option><option value="gold">Special (Gold)</option></select>' +
+          '<label class="dash-label" for="vp-cert-name">Name on the Certificate</label><input class="dash-input" id="vp-cert-name" maxlength="80" autocomplete="off">' +
+          '<label class="dash-label" for="vp-cert-title">Award</label><input class="dash-input" id="vp-cert-title" maxlength="80" autocomplete="off">' +
+          '<label class="dash-label" for="vp-cert-text">Citation</label><textarea class="dash-input" id="vp-cert-text" rows="4" maxlength="300"></textarea>' +
+          '<label class="dash-label" for="vp-cert-date">Date</label><input class="dash-input" id="vp-cert-date" type="date">' +
+          '<label class="dash-label" for="vp-cert-by">Signed By</label><input class="dash-input" id="vp-cert-by" maxlength="60" autocomplete="off">' +
+          '<label class="dash-label" for="vp-cert-role">Signer Title</label><input class="dash-input" id="vp-cert-role" maxlength="60" autocomplete="off">' +
+        '</form><div class="vp-cert__view"><canvas id="vp-cert-canvas" width="3300" height="2550" role="img"></canvas>' +
+          '<p class="dash-hint">Letter size, landscape. Creating it saves a record here. It is not sent to the VE.</p></div></div>' +
+        '<p class="dash-status" id="vp-cert-status" role="status" aria-live="polite"></p>' +
+        '<div class="dash-row"><button type="button" class="btn btn--primary" id="vp-cert-pdf">Download PDF</button>' +
+          '<button type="button" class="btn" id="vp-cert-png">Download Picture</button><button type="button" class="btn" id="vp-cert-close">Close</button></div>' +
+      '</dialog>');
+  })();
+
+  /*
    * Next Available is gone (owner, 2026-12-19: "it will not work for us"). It hid times on PARC's calendar
    * page only, while Calendly kept taking bookings in the pushed hours. Its tab, panel, header chip and
    * Quick Guide sentence come off the page here, before the tab list is built, so the page in service
@@ -1805,7 +1947,7 @@
     var onSession = !!document.querySelector('#tab-session[aria-selected="true"]');
     var to = $(onSession ? 'vp-alerts-rooms' : 'vp-alerts-top');
     if (!to) return;   // the page in service before 2026-12-15 has no banner holders
-    ['vp-tk-alert', 'vp-sa-alert'].forEach(function (id) { var x = $(id); if (x && x.parentNode !== to) to.appendChild(x); });
+    ['vp-tk-alert', 'vp-sa-alert', 'vp-set-alert'].forEach(function (id) { var x = $(id); if (x && x.parentNode !== to) to.appendChild(x); });
   }
   placeAlerts();
   function refreshActive() {
@@ -1819,6 +1961,8 @@
     if (id === 'tab-activity') loadActivity();
     if (id === 'tab-history') loadHistory();
     if (id === 'tab-profile') loadProfile();
+    if (id === 'tab-recognition') loadRecognition();
+    if (id === 'tab-milestones') loadMilestones();
   }
   tabs.forEach(function (t) {
     t.addEventListener('click', function () { selectTab(t); });
@@ -2601,7 +2745,8 @@
       return Promise.reject(new Error('Choose your function first.'));
     }
     say(st, 'Checking in…');
-    return call('session.checkin', { date: el.date.value, slot: el.slot.value, room: el.myRoom.value, func: f }).then(function () {
+    return call('session.checkin', { date: el.date.value, slot: el.slot.value, room: el.myRoom.value, func: f, seen: ws.setSeen || '' }).then(function (res) {
+      if (res && res.set) { takeSet(res.set); f = myPick.get(); }   // an Admin's change this page had not shown yet stays
       ws.checkedIn = el.date.value + '|' + el.slot.value; ws.inRoom = el.myRoom.value; ws.inFunc = f; ws.checkedInAs = me ? me.call : '';
       if (!wasIn || !ws.checkinAt) { ws.checkinAt = new Date().toISOString(); ws.lockAt = Date.now() + sessStart(); }
       else if (clicked) sessAdd('Update');
@@ -2610,6 +2755,39 @@
       say(st, '✓ ' + el.slot.value + ' · ' + el.myRoom.value + ' · ' + f, 'ok');
       $('vp-checkin').textContent = 'Update';
     }).catch(function (err) { say(st, err.message, 'error'); throw err; });
+  }
+  /*
+   * An Admin changed this VE's room or function for the session (owner, 2026-12-28; the Session Board's Change
+   * button). The page takes both, so the VE's next Update does not put the old ones back, and says who made the
+   * change until the VE selects OK. "seen" goes with every check-in: the server keeps a change this page has
+   * not shown yet. The VE can still choose another room or function afterwards. An exam already loaded keeps
+   * its own room and function.
+   */
+  function setCheck() {
+    var v = me && checkedIn() ? (sessionVes[el.date.value + '|' + el.slot.value] || []).filter(function (x) { return x.call === me.call; })[0] : null;
+    if (v && v.set && v.set.at > (ws.setSeen || '')) takeSet(v.set);   // later only: an older answer may still arrive
+  }
+  function takeSet(s) {
+    ws.setSeen = s.at;
+    if (ROOMS.indexOf(s.room) >= 0) el.myRoom.value = s.room;
+    if (funcList(s.func).length) myPick.set(s.func);
+    ws.myRoom = el.myRoom.value; ws.myFunc = myPick.get(); ws.mySign = false; ws.inRoom = ws.myRoom; ws.inFunc = ws.myFunc;
+    if (!ws.recId && !ws.bookingId) { el.examRoom.value = el.myRoom.value; ws.examRoom = el.myRoom.value; }
+    saveWs(); try { taskCheck(); } catch (e) {}
+    applyLayout(); renderInfo(); renderReady(); renderMyRoom();
+    say($('vp-checkin-status'), '✓ ' + el.slot.value + ' · ' + ws.myRoom + ' · ' + ws.myFunc, 'ok');
+    logEvent('assignment', 'Took an Admin\'s change of room and function', s.by + ' · ' + ws.myRoom + ' ' + ws.myFunc);
+    if (me && s.by === me.call) return;   // their own change, from the Session Board
+    var box = $('vp-set-alert');
+    if (!box) {
+      box = document.createElement('div'); box.id = 'vp-set-alert'; box.className = 'vp-set-alert'; box.setAttribute('role', 'alert');
+      var to = $('vp-alerts-top') || $('panel-session'); to.insertBefore(box, to.firstChild);
+      box.addEventListener('click', function (e) { if (e.target.closest('[data-set-ok]')) box.hidden = true; });
+      placeAlerts();
+    }
+    box.innerHTML = '<p><strong>Your Assignment Changed:</strong> <span>' + esc(s.name ? s.name + ' (' + s.by + ')' : s.by) + ' set you to <strong>' + esc(ws.myRoom) + '</strong> as <strong>' +
+      esc(ws.myFunc) + '</strong> for ' + esc(sessionLabel(el.slot.value)) + '.</span> <button type="button" class="btn" data-set-ok>OK</button></p>';
+    box.hidden = false;
   }
   /*
    * READY, NOT READY and HELP work straight away (owner, 2026-12-15): if you are not checked in to the
@@ -2690,7 +2868,7 @@
     sessLocked = false; $('vp-lock').hidden = true; sessRender();
     logEvent('session-extend', 'Still here: added 2 hours', '');
   });
-  if ($('vp-lock-out')) $('vp-lock-out').addEventListener('click', function () { $('vp-lock').hidden = true; sessLocked = false; signOut(); });
+  if ($('vp-lock-out')) $('vp-lock-out').addEventListener('click', function () { $('vp-lock').hidden = true; sessLocked = false; signOutAll(); });
 
   /* An Admin stopped this VE's portal: pause the stopwatch and lock; alarms keep going. */
   var veStopped = null, veStops = {};
@@ -3123,6 +3301,7 @@
       bookings = res.bookings || [];
       bookings.forEach(function (b) { b.session = slotCode(b.session); });
       sessionVes = res.sessionVes || sessionVes;
+      try { setCheck(); } catch (e) { if (window.console) console.error('setCheck', e); }
       if (res.stops) veStops = res.stops;
       applyStop(res.stopped || null);
       syncLoaded();
@@ -5927,6 +6106,306 @@
   cCancel.addEventListener('click', function () { cDlg.close(); if (cResolve) cResolve(false); cResolve = null; });
   cDlg.addEventListener('cancel', function () { if (cResolve) cResolve(false); cResolve = null; });
 
+  /* ========================================================= My Recognition */
+  // rec: { TX: { '2026': [signed for, 'MM-DD' of the first] } }
+  var rec = null;
+  function loadRecognition() {
+    var sync = $('vp-rec-sync'); say(sync, 'Loading…');
+    return call('recognition.get').then(function (res) {
+      rec = res.states || {};
+      var years = {};
+      Object.keys(rec).forEach(function (c) { Object.keys(rec[c]).forEach(function (y) { years[y] = 1; }); });
+      var sel = $('vp-rec-year'), keep = sel.value;
+      fillSelect(sel, Object.keys(years).sort().reverse(), 'All Years');
+      sel.value = years[keep] ? keep : '';
+      recRender();
+      say(sync, res.updated ? 'Updated ' + new Date(res.updated).toLocaleDateString('en-US', { timeZone: CENTRAL, month: 'short', day: 'numeric', year: 'numeric' }) : '', 'ok');
+    }).catch(function (err) { say(sync, /^Unknown action/.test(err.message) ? 'My Recognition is not available yet.' : err.message, 'error'); });
+  }
+  /** { code: { n: signed for, first: 'YYYY-MM-DD' } } for one year, or for every year. */
+  function recTally(year) {
+    var out = {};
+    Object.keys(rec || {}).forEach(function (c) {
+      Object.keys(rec[c]).forEach(function (y) {
+        if (year && y !== year) return;
+        var x = rec[c][y], first = y + '-' + x[1], o = out[c] = out[c] || { n: 0, first: first };
+        o.n += +x[0] || 0; if (first < o.first) o.first = first;
+      });
+    });
+    return out;
+  }
+  /* The other counts (owner, 2026-12-28): "+Y" youth, every 25; "+H" HandiHam, 10, 50 and 100; "+X" PARC DX, 25, 50 and 100. */
+  var REC_MORE = [
+    ['+Y', 'Youth', 'Applicants 18 and under you signed for. A milestone every 25.', function (n) { return (Math.floor(n / 25) + 1) * 25; }],
+    ['+H', 'HandiHam', 'HandiHam applicants you signed for. Milestones at 10, 50 and 100.', function (n) { return [10, 50, 100].filter(function (x) { return x > n; })[0]; }],
+    ['+X', 'PARC DX', 'Applicants in other countries you signed for. Milestones at 25, 50 and 100.', function (n) { return [25, 50, 100].filter(function (x) { return x > n; })[0]; }]
+  ];
+  function recMore(t, year) {
+    return '<h4>More Recognition' + (year ? ' in ' + esc(year) : '') + '</h4><ul class="vp-rec__more">' + REC_MORE.map(function (m) {
+      var n = t[m[0]] ? t[m[0]].n : 0, next = m[3](n);
+      return '<li><strong class="vp-rec__kind">' + m[1] + '</strong><span class="vp-rec__count">' + n.toLocaleString('en-US') + '</span>' +
+        // The milestones are for all years together, so one year's count has no next one.
+        (year ? '' : '<span class="vp-rec__next">' + (next ? 'Next milestone: ' + next : 'All milestones reached') + '</span>') + '<span class="vp-rec__key">' + m[2] + '</span></li>';
+    }).join('') + '</ul><p class="vp-rec__key">Youth is counted from 2021. HandiHam and PARC DX are counted from December 2026, from the applicant setup card.</p>';
+  }
+  function recRender() {
+    var year = $('vp-rec-year').value, t = recTally(year), all = Object.keys(US_STATES), body = $('vp-rec-body');
+    var got = all.filter(function (c) { return t[c]; }), left = all.filter(function (c) { return !t[c]; }), also = Object.keys(US_ALSO).filter(function (c) { return t[c]; });
+    var tile = function (c, name) {
+      return '<li><span class="vp-rec__code" aria-hidden="true">' + c + '</span><span class="vp-rec__name">' + esc(name) + '</span>' +
+        '<span class="vp-rec__n">' + t[c].n + '<span class="sr-only"> signed for</span></span></li>';
+    };
+    var when = !left.length ? got.map(function (c) { return t[c].first; }).sort().pop() : '';
+    body.innerHTML = '<div class="vp-rec__sum' + (left.length ? '' : ' is-done') + '">' +
+        '<p class="vp-rec__big"><strong>' + got.length + '</strong> of 50 States' + (year ? ' in ' + esc(year) : '') + '</p>' +
+        '<div class="vp-rec__bar" aria-hidden="true"><span style="width:' + got.length * 2 + '%"></span></div>' +
+        (left.length ? '' : '<p class="vp-rec__done">★ Worked All States PARC (WASP)' + (year ? ' in ' + esc(year) : '') + ': completed ' +
+          esc(new Date(when + 'T12:00:00Z').toLocaleDateString('en-US', { timeZone: 'UTC', month: 'long', day: 'numeric', year: 'numeric' })) + '</p>') +
+        (got.length || also.length ? '' : '<p>No signed applicants are on record for ' + esc(me ? me.call : 'you') + (year ? ' in ' + esc(year) : ' yet') + '.</p>') + '</div>' +
+      (left.length ? '<h4>States Remaining (' + left.length + ')</h4><ul class="vp-rec__left">' + left.map(function (c) { return '<li>' + esc(US_STATES[c]) + '</li>'; }).join('') + '</ul>' : '') +
+      recMore(t, year) +
+      (got.length ? '<h4>States Worked (' + got.length + ')</h4><p class="vp-rec__key">The number is how many applicants you signed for.</p><ul class="vp-rec__grid">' + got.map(function (c) { return tile(c, US_STATES[c]); }).join('') + '</ul>' : '') +
+      (also.length ? '<h4>Also Worked</h4><p class="vp-rec__key">Not counted toward the 50 states.</p><ul class="vp-rec__grid">' + also.map(function (c) { return tile(c, US_ALSO[c]); }).join('') + '</ul>' : '');
+  }
+  if ($('vp-rec-year')) $('vp-rec-year').addEventListener('change', recRender);
+
+  /* ============================================ OVERLORD: milestones and certificates */
+  var ms = null, msCert = null;   // the last answer; the certificate being made { call, milestone }
+  /** award codes from ve_states.py: 50, 50-2026 (within that year), S500, Y25 youth, H10 HandiHam, X25 from another country. */
+  function msName(a) {
+    var m = /^50-(\d{4})$/.exec(a), k = /^([SYHX])(\d+)$/.exec(a), n = k ? (+k[2]).toLocaleString('en-US') : '';
+    return a === '50' ? 'Worked All States PARC (WASP)' : m ? 'Worked All States PARC (WASP) in ' + m[1] : !k ? a :
+      k[1] === 'X' ? 'PARC DX: ' + n + ' Applicants' : n + { S: ' Applicants', Y: ' Youth Applicants', H: ' HandiHam Applicants' }[k[1]];
+  }
+  /** Every 1,000 applicants signed for has a certificate of its own design (owner, 2026-12-28). */
+  function msSpecial(a) { var k = /^S(\d+)$/.exec(a || ''); return !!k && +k[1] % 1000 === 0; }
+  function msCitation(a) {
+    var m = /^50-(\d{4})$/.exec(a);
+    if (a === '50') return 'In recognition of service as a Volunteer Examiner to amateur radio license applicants from all 50 states.';
+    if (m) return 'In recognition of service as a Volunteer Examiner to amateur radio license applicants from all 50 states during ' + m[1] + '.';
+    var k = /^([SYHX])(\d+)$/.exec(a);
+    if (msSpecial(a)) return 'In recognition of distinguished service as a Volunteer Examiner to ' + (+k[2]).toLocaleString('en-US') + ' amateur radio license applicants.';
+    return k ? 'In recognition of service as a Volunteer Examiner to ' + (+k[2]).toLocaleString('en-US') + { S: ' amateur radio license applicants.', Y: ' youth amateur radio license applicants.',
+      H: ' HandiHam amateur radio license applicants.', X: ' amateur radio license applicants in other countries.' }[k[1]] : '';
+  }
+  function ymdLong(d) { return new Date(d + 'T12:00:00Z').toLocaleDateString('en-US', { timeZone: 'UTC', month: 'long', day: 'numeric', year: 'numeric' }); }
+  function loadMilestones() {
+    var sync = $('vp-ms-sync'); if (!sync || !can('recognition')) return Promise.resolve();
+    say(sync, 'Loading…');
+    return call('recognition.list').then(function (res) {
+      ms = res; msRender();
+      say(sync, res.updated ? 'Records updated ' + new Date(res.updated).toLocaleDateString('en-US', { timeZone: CENTRAL, month: 'short', day: 'numeric' }) : 'No records yet', 'ok');
+    }).catch(function (err) { say(sync, /^Unknown action/.test(err.message) ? 'Milestones are not available yet.' : err.message, 'error'); });
+  }
+  function msCertFor(id) { return (ms.certificates || []).filter(function (c) { return c.milestone === id; })[0]; }
+  function msRender() {
+    if (!ms) return;
+    var since = function (n) { return n ? centralDate(new Date(Date.now() - n * 864e5)) : ''; };
+    var from = since(+$('vp-ms-when').value), award = $('vp-ms-award').value, cert = $('vp-ms-cert').value, q = $('vp-ms-q').value.trim().toLowerCase(), former = $('vp-ms-former').checked;
+    // On the tab: reached in the last 30 days by an active VE, with no certificate yet.
+    var fresh = ms.milestones.filter(function (x) { return x.active && x.date >= since(30) && !msCertFor(x.id); }).length;
+    $('vp-ms-count').textContent = fresh || '';
+    var rows = ms.milestones.filter(function (x) {
+      if (!former && !x.active) return false;
+      if (from && x.date < from) return false;
+      if (award === '50' && x.award !== '50' || award === '50-' && !/^50-/.test(x.award) || /^[SYHX]$/.test(award) && x.award.charAt(0) !== award) return false;
+      if (cert && (cert === 'yes') !== !!msCertFor(x.id)) return false;
+      return !q || (x.call + ' ' + x.name).toLowerCase().indexOf(q) >= 0;
+    });
+    $('vp-ms-tag').textContent = rows.length + ' of ' + ms.milestones.length;
+    $('vp-ms-body').innerHTML = rows.length ? rows.slice(0, 500).map(function (x) {
+      var c = msCertFor(x.id);
+      return '<tr><td data-label="Reached" class="num">' + esc(new Date(x.date + 'T12:00:00Z').toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric', year: 'numeric' })) + '</td>' +
+        '<td data-label="VE"><span class="call">' + esc(x.call) + '</span><span class="vp-sub">' + esc(x.name || 'Not on the VE Manifest') + '</span></td>' +
+        '<td data-label="Milestone"><strong>' + esc(msName(x.award)) + '</strong>' + (msSpecial(x.award) ? ' <span class="vp-gold">Special</span>' : '') + '</td>' +
+        '<td data-label="Certificate">' + (c ? pill('Created', 'verified') + ' <span class="dash-tag">' + esc(centralDay(c.at)) + ' by ' + esc(c.by) + '</span>' : 'Not created') + '</td>' +
+        '<td class="actions"><button type="button" class="btn" data-ms-cert="' + esc(x.id) + '">' + (c ? 'Create Again' : 'Create Certificate') + '<span class="sr-only"> for ' + esc(x.call) + ', ' + esc(msName(x.award)) + '</span></button></td></tr>';
+    }).join('') + (rows.length > 500 ? '<tr><td colspan="5"><p class="vp-empty">The first 500 are shown. Choose a shorter period to see the rest.</p></td></tr>' : '')
+      : '<tr><td colspan="5"><p class="vp-empty">No milestones match. Choose a longer period to see earlier ones.</p></td></tr>';
+    var cs = ms.certificates || [];
+    $('vp-ct-list').innerHTML = cs.length ? '<ul class="vp-cert__list">' + cs.slice(0, 200).map(function (c) {
+      return '<li><span class="call">' + esc(c.call) + '</span> ' + esc(c.name) + ' · <strong>' + esc(c.title) + '</strong> · dated ' + esc(ymdLong(c.date)) + ' <span class="dash-tag">Created ' + esc(centralDay(c.at)) + ' by ' + esc(c.by) + '</span></li>';
+    }).join('') + '</ul>' : '<p class="vp-empty">No certificates have been created.</p>';
+  }
+  function centralDay(iso) { return new Date(iso).toLocaleDateString('en-US', { timeZone: CENTRAL, month: 'short', day: 'numeric', year: 'numeric' }); }
+  /** x: a milestone, or null for a certificate of any kind for a VE chosen from the list. */
+  function certOpen(x) {
+    msCert = { call: x ? x.call : '', milestone: x ? x.id : '', award: x ? x.award : '', saved: '' };
+    $('vp-cert-design').value = x && msSpecial(x.award) ? 'gold' : '';
+    $('vp-cert-h').textContent = x ? 'Create Certificate: ' + x.call : 'Create Certificate';
+    $('vp-cert-pickbox').hidden = !!x;
+    fillSelect($('vp-cert-pick'), (ms ? ms.ves : []).map(function (v) { return [v.call, v.call + ' · ' + v.name]; }), 'Choose a VE…');
+    $('vp-cert-name').value = x ? x.name : ''; $('vp-cert-title').value = x ? msName(x.award) : '';
+    $('vp-cert-text').value = x ? msCitation(x.award) : 'In recognition of outstanding service as a Volunteer Examiner.';
+    $('vp-cert-date').value = x ? x.date : centralDate();
+    if (!$('vp-cert-by').value) $('vp-cert-by').value = me.name || '';
+    if (!$('vp-cert-role').value) $('vp-cert-role').value = 'PARC Volunteer Examiner Team';
+    say($('vp-cert-status'), ''); $('vp-cert').showModal(); certDraw();
+    (x ? $('vp-cert-name') : $('vp-cert-pick')).focus();
+  }
+  function certData() {
+    var v = function (id) { return $(id).value.replace(/\s+/g, ' ').trim(); };
+    return { call: msCert.call, name: v('vp-cert-name'), title: v('vp-cert-title'), text: v('vp-cert-text'), date: $('vp-cert-date').value, by: v('vp-cert-by'), role: v('vp-cert-role'), gold: $('vp-cert-design').value === 'gold' };
+  }
+  var certLogo = null;
+  function certLogoLoad() {
+    return certLogo = certLogo || new Promise(function (res) {
+      var i = new Image(); i.onload = function () { res(i); }; i.onerror = function () { certLogo = null; res(null); }; i.src = '../images/PARC3.jpeg';
+    });
+  }
+  /*
+   * The certificate, drawn at 300 dots an inch on an 11 x 8.5 inch page. The preview, the picture and the PDF are
+   * this one drawing, so what an Overlord sees is what the VE gets, whatever letters are in the name.
+   */
+  function certDraw() {
+    return certLogoLoad().then(function (logo) {
+      var c = $('vp-cert-canvas'), g = c.getContext('2d'), d = certData(), W = c.width, H = c.height, mid = W / 2;
+      var serif = 'Georgia, "Times New Roman", "Liberation Serif", "DejaVu Serif", serif', navy = '#0C2340', red = d.gold ? '#7A5A10' : '#BA0005', ink = '#1D2126';
+      var line = function (text, y, size, style, color, max, face) {   // centered; made smaller until it fits
+        g.fillStyle = color; g.textAlign = 'center'; g.textBaseline = 'alphabetic';
+        do { g.font = style + ' ' + size + 'px ' + (face || serif); size -= 4; } while (g.measureText(text).width > max && size > 30);
+        g.fillText(text, mid, y);
+      };
+      var spaced = function (text, y, size, gap, color) {
+        g.fillStyle = color; g.textAlign = 'left'; g.textBaseline = 'alphabetic';
+        var w, i;
+        do { g.font = '700 ' + size + 'px ' + serif; for (w = 0, i = 0; i < text.length; i++) w += g.measureText(text.charAt(i)).width + gap; size -= 4; } while (w > W - 800 && size > 40);
+        var x = mid - (w - gap) / 2; for (i = 0; i < text.length; i++) { g.fillText(text.charAt(i), x, y); x += g.measureText(text.charAt(i)).width + gap; }
+      };
+      g.fillStyle = '#fff'; g.fillRect(0, 0, W, H);
+      if (d.gold) certGoldFrame(g, W, H, navy);
+      else {
+        g.strokeStyle = navy; g.lineWidth = 36; g.strokeRect(118, 118, W - 236, H - 236);
+        g.strokeStyle = red; g.lineWidth = 7; g.strokeRect(172, 172, W - 344, H - 344);
+        g.strokeStyle = navy; g.lineWidth = 3; g.strokeRect(192, 192, W - 384, H - 384);
+      }
+      if (logo) { g.globalCompositeOperation = 'multiply'; g.drawImage(logo, 60, 50, 890, 565, mid - 340, 235, 680, 432); g.globalCompositeOperation = 'source-over'; }
+      else line('PARC', 560, 260, '700', ink, 1600);
+      spaced(certHeading(d).toUpperCase(), 830, 92, 16, navy);
+      g.strokeStyle = red; g.lineWidth = 6; g.beginPath(); g.moveTo(mid - 380, 885); g.lineTo(mid + 380, 885); g.stroke();
+      line('presented to', 1005, 66, 'italic 400', ink, 1600);
+      line(d.name || 'Name', 1190, 176, '700', ink, W - 700);
+      line(d.call || 'Callsign', 1310, 88, '700', navy, 1600);
+      line(d.title || 'Award', 1510, 142, '700', red, W - 700);
+      // The citation: as many lines as it takes, at most four, made smaller to fit.
+      var size = 68, lines;
+      do {
+        g.font = '400 ' + size + 'px ' + serif; lines = [''];
+        d.text.split(' ').forEach(function (w) {
+          var t = lines[lines.length - 1]; t = t ? t + ' ' + w : w;
+          if (g.measureText(t).width > W - 900 && lines[lines.length - 1]) lines.push(w); else lines[lines.length - 1] = t;
+        });
+        size -= 4;
+      } while (lines.length > (d.gold ? 3 : 4) && size > 36);   // three at most above the seal
+      lines.forEach(function (t, i) { line(t, 1650 + i * (size + 4) * 1.38, size + 4, '400', ink, W - 800); });
+      var foot = function (x, top, under) {
+        g.strokeStyle = ink; g.lineWidth = 4; g.beginPath(); g.moveTo(x - 480, 2170); g.lineTo(x + 480, 2170); g.stroke();
+        g.fillStyle = ink; g.textAlign = 'center';
+        var fit = function (t, y, s, st) { do { g.font = st + ' ' + s + 'px ' + serif; s -= 2; } while (g.measureText(t).width > 940 && s > 24); g.fillText(t, x, y); };
+        if (top) fit(top, 2145, 62, '400'); fit(under[0], 2232, 50, '700'); if (under[1]) fit(under[1], 2290, 44, '400');
+      };
+      if (d.gold) certSeal(g, mid, 2135, 196, msSpecial(msCert.award) ? (+msCert.award.slice(1)).toLocaleString('en-US') : '', serif, navy);
+      foot(900, d.date ? ymdLong(d.date) : '', ['Date']);
+      foot(W - 900, '', [d.by || 'Signature', d.role]);   // the line is left clear for a signature
+      c.setAttribute('aria-label', 'Certificate preview: ' + certWords(d));
+    });
+  }
+  function certHeading(d) { return d.gold ? 'Certificate of Distinguished Service' : 'Certificate of Recognition'; }
+  function certGold(g, x0, y0, x1, y1) {
+    var f = g.createLinearGradient(x0, y0, x1, y1);
+    [[0, '#8C6A1A'], [0.2, '#E9CF7A'], [0.4, '#B58A24'], [0.6, '#F3E2A0'], [0.8, '#A87E1E'], [1, '#DDBE5E']].forEach(function (s) { f.addColorStop(s[0], s[1]); });
+    return f;
+  }
+  /** The special design's frame: a wide gold band between navy lines, with a square at each corner, on ivory paper. */
+  function certGoldFrame(g, W, H, navy) {
+    g.fillStyle = '#FFFDF4'; g.fillRect(90, 90, W - 180, H - 180);
+    g.strokeStyle = navy; g.lineWidth = 12; g.strokeRect(96, 96, W - 192, H - 192);
+    g.strokeStyle = certGold(g, 0, 0, W, H); g.lineWidth = 52; g.strokeRect(136, 136, W - 272, H - 272);
+    g.strokeStyle = navy; g.lineWidth = 6; g.strokeRect(170, 170, W - 340, H - 340);
+    g.strokeStyle = '#B58A24'; g.lineWidth = 4; g.strokeRect(192, 192, W - 384, H - 384);
+    [[136, 136], [W - 136, 136], [136, H - 136], [W - 136, H - 136]].forEach(function (p) {
+      g.fillStyle = navy; g.fillRect(p[0] - 46, p[1] - 46, 92, 92);
+      g.save(); g.translate(p[0], p[1]); g.rotate(Math.PI / 4); g.fillStyle = '#E9CF7A'; g.fillRect(-23, -23, 46, 46); g.restore();
+    });
+  }
+  /** Its seal: the number of applicants, or PARC on a certificate for anything else. */
+  function certSeal(g, x, y, r, number, serif, navy) {
+    var i, n = 72, a; g.beginPath();
+    for (i = 0; i < n; i++) { a = i / n * 2 * Math.PI; g.lineTo(x + Math.cos(a) * (i % 2 ? r * 0.925 : r), y + Math.sin(a) * (i % 2 ? r * 0.925 : r)); }
+    g.closePath(); g.fillStyle = certGold(g, x - r, y - r, x + r, y + r); g.fill();
+    var ring = function (k, w, c) { g.beginPath(); g.arc(x, y, r * k, 0, 2 * Math.PI); g.strokeStyle = c; g.lineWidth = w; g.stroke(); };
+    g.beginPath(); g.arc(x, y, r * 0.8, 0, 2 * Math.PI); g.fillStyle = navy; g.fill(); ring(0.8, 8, '#8C6A1A'); ring(0.72, 3, '#E9CF7A');
+    var put = function (t, dy, size, st) { do { g.font = st + ' ' + size + 'px ' + serif; size -= 2; } while (g.measureText(t).width > r * 1.2 && size > 16); g.fillText(t, x, y + dy); };
+    g.fillStyle = '#F3E2A0'; g.textAlign = 'center'; g.textBaseline = 'alphabetic';
+    put('★', -72, 44, '400'); put(number || 'PARC', number ? 28 : 18, 96, '700'); put(number ? 'APPLICANTS' : 'VOLUNTEER', number ? 74 : 58, number ? 32 : 28, '700'); if (!number) put('EXAMINER', 90, 28, '700');
+  }
+  function certWords(d) { return [certHeading(d), 'presented to ' + d.name + ', ' + d.call, d.title, d.text, d.date ? ymdLong(d.date) : '', d.by, d.role].filter(Boolean).join('. ').replace(/\.\./g, '.'); }
+  /** A one-page PDF around the drawing, with its words behind it for screen readers and search. */
+  function certPdf(jpeg, w, h, title, words) {
+    var enc = function (t) { var b = new Uint8Array(t.length); for (var i = 0; i < t.length; i++) b[i] = t.charCodeAt(i) & 255; return b; };
+    var parts = [], at = [], len = 0, put = function (x) { x = typeof x === 'string' ? enc(x) : x; parts.push(x); len += x.length; };
+    var obj = function (n, dict, stream) { at[n] = len; put(n + ' 0 obj\n' + dict); if (stream) { put('\nstream\n'); put(stream); put('\nendstream'); } put('\nendobj\n'); };
+    var utf16 = function (t) { var o = 'FEFF'; for (var i = 0; i < t.length; i++) o += ('000' + t.charCodeAt(i).toString(16)).slice(-4); return '<' + o.toUpperCase() + '>'; };
+    // The built-in font has Western letters only: a letter it lacks loses its accent here (never on the drawing).
+    var plain = words.replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"').replace(/[\u2013\u2014]/g, '-').replace(/[^\x20-\x7E\xA0-\xFF]/g, function (ch) {
+      return ch.normalize('NFKD').replace(/[^\x20-\x7E]/g, ''); });
+    var rows = plain.match(/.{1,110}(?:\s|$)|\S{110}/g) || [];
+    var page = enc('BT 3 Tr /F1 10 Tf 14 TL 60 500 Td ' + rows.map(function (t) { return '(' + t.trim().replace(/[\\()]/g, '\\$&') + ') Tj T*'; }).join(' ') + ' ET\nq 792 0 0 612 0 0 cm /Im1 Do Q');
+    put('%PDF-1.4\n%\xE2\xE3\xCF\xD3\n');
+    obj(1, '<< /Type /Catalog /Pages 2 0 R /Lang (en-US) /ViewerPreferences << /DisplayDocTitle true >> >>');
+    obj(2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>');
+    obj(3, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 792 612] /Resources << /XObject << /Im1 4 0 R >> /Font << /F1 5 0 R >> >> /Contents 6 0 R >>');
+    obj(4, '<< /Type /XObject /Subtype /Image /Width ' + w + ' /Height ' + h + ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ' + jpeg.length + ' >>', jpeg);
+    obj(5, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>');
+    obj(6, '<< /Length ' + page.length + ' >>', page);
+    obj(7, '<< /Title ' + utf16(title) + ' /Author ' + utf16('PARC Radio & Technology') + ' >>');
+    var xref = len;
+    put('xref\n0 8\n0000000000 65535 f \n' + [1, 2, 3, 4, 5, 6, 7].map(function (n) { return ('000000000' + at[n]).slice(-10) + ' 00000 n \n'; }).join(''));
+    put('trailer\n<< /Size 8 /Root 1 0 R /Info 7 0 R >>\nstartxref\n' + xref + '\n%%EOF\n');
+    return new Blob(parts, { type: 'application/pdf' });
+  }
+  function certSave(kind) {
+    var st = $('vp-cert-status'), d = certData(), miss = !d.call ? ['Choose the VE.', 'vp-cert-pick'] : !d.name ? ['Enter the name for the certificate.', 'vp-cert-name'] :
+      !d.title ? ['Enter the award.', 'vp-cert-title'] : !d.date ? ['Enter the date.', 'vp-cert-date'] : null;
+    if (miss) { say(st, miss[0], 'error'); $(miss[1]).focus(); return; }
+    var btns = [$('vp-cert-pdf'), $('vp-cert-png')], file = 'PARC-Certificate-' + d.call + '-' + d.title.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '') + '.' + kind;
+    var sig = JSON.stringify([d.call, d.name, d.title, d.text, d.date, d.gold]);
+    btns.forEach(function (b) { b.disabled = true; }); say(st, 'Creating the certificate…');
+    return certDraw().then(function () {
+      var c = $('vp-cert-canvas');
+      return new Promise(function (ok) { c.toBlob(ok, kind === 'png' ? 'image/png' : 'image/jpeg', 0.92); }).then(function (blob) {
+        if (!blob) throw new Error('This browser could not create the certificate.');
+        return kind === 'png' ? blob : blob.arrayBuffer().then(function (b) { return certPdf(new Uint8Array(b), c.width, c.height, 'PARC Certificate: ' + d.name + ', ' + d.title, certWords(d)); });
+      });
+    }).then(function (blob) {
+      var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = file; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(function () { URL.revokeObjectURL(a.href); }, 60000);
+      // One record for one certificate, however often the same one is downloaded from this window.
+      if (msCert.saved === sig) { say(st, file + ' downloaded.', 'ok'); return; }
+      return call('recognition.certificate', { call: d.call, name: d.name, title: d.title, text: d.text, date: d.date, milestone: msCert.milestone }).then(function (res) {
+        msCert.saved = sig; if (ms) { ms.certificates.unshift(res.certificate); msRender(); }
+        say(st, file + ' downloaded, and the record is saved.', 'ok');
+      }, function (err) { say(st, file + ' downloaded. The record was not saved: ' + err.message, 'error'); });
+    }).catch(function (err) { say(st, err.message, 'error'); }).then(function () { btns.forEach(function (b) { b.disabled = false; }); });
+  }
+  if ($('panel-milestones')) {
+    ['vp-ms-when', 'vp-ms-award', 'vp-ms-cert', 'vp-ms-former'].forEach(function (id) { $(id).addEventListener('change', msRender); });
+    $('vp-ms-q').addEventListener('input', msRender);
+    $('vp-ms-refresh').addEventListener('click', loadMilestones);
+    $('vp-ms-other').addEventListener('click', function () { if (ms) certOpen(null); });
+    $('vp-ms-body').addEventListener('click', function (e) {
+      var b = e.target.closest('[data-ms-cert]'), x = b && ms.milestones.filter(function (m) { return m.id === b.getAttribute('data-ms-cert'); })[0]; if (x) certOpen(x);
+    });
+    $('vp-cert-form').addEventListener('submit', function (e) { e.preventDefault(); });
+    $('vp-cert-pick').addEventListener('change', function () {
+      var v = ms.ves.filter(function (x) { return x.call === $('vp-cert-pick').value; })[0]; msCert.call = v ? v.call : ''; $('vp-cert-name').value = v ? v.name : ''; certDraw();
+    });
+    $('vp-cert-form').addEventListener('input', function (e) { if (e.target.id !== 'vp-cert-pick') certDraw(); });
+    $('vp-cert-design').addEventListener('change', certDraw);
+    $('vp-cert-pdf').addEventListener('click', function () { certSave('pdf'); }); $('vp-cert-png').addEventListener('click', function () { certSave('png'); });
+    $('vp-cert-close').addEventListener('click', function () { $('vp-cert').close(); });
+  }
+
   /* ======================================================= TEAM LEAD: board */
   var board = [], boardHasRunning = false, boardBookings = {}, boardResets = [];
   fillSelect($('vp-board-slot'), SESSIONS.map(function (s) { return [s[0], sessionLabel(s[0])]; }), 'All sessions');
@@ -6225,7 +6704,8 @@
         return '<tr><td data-label="Callsign" class="call">' + esc(v.call) + '</td>' +
           '<td data-label="Name">' + esc(v.name || '') + '</td>' +
           '<td data-label="Function">' + funcTag(v.func, v.sign) + '</td>' +
-          '<td data-label="Room" class="vp-code-tag">' + esc(v.room || '—') + '</td>' +
+          '<td data-label="Room"><span class="vp-code-tag">' + esc(v.room || '—') + '</span>' +
+            (v.setBy ? ' <span class="dash-tag" title="Room and function set by ' + esc(v.setBy) + (v.setAt ? ' at ' + esc(utcTime(v.setAt)) + 'Z' : '') + '">Set by ' + esc(v.setBy) + '</span>' : '') + '</td>' +
           '<td data-label="Checked in" class="num">' + (v.absent
             ? pill('Absent', 'fail') + ' <span class="dash-tag" title="Marked absent by ' + esc(v.absent) + '">' + esc(v.absent.split(' ')[0]) + '</span>'
             : v.checkin ? esc(utcTime(v.checkin)) + 'Z' : '—') + '</td>' +
@@ -6233,6 +6713,7 @@
           '<td data-label="Added by">' + (v.addedBy && v.addedBy !== v.call ? esc(v.addedBy) + ' <span class="dash-tag">Add VE</span>' : 'Self') + '</td>' +
           '<td class="actions"><button type="button" class="btn" data-attend="' + esc(v.call) + '" data-state="' + (v.absent ? 'present' : 'absent') + '">' +
             (v.absent ? 'Mark Present' : 'Mark Absent') + '</button>' +
+            (admin && !v.absent ? ' <button type="button" class="btn" data-setve="' + esc(v.call) + '">Change</button>' : '') +
             (admin ? ' <button type="button" class="btn" data-rmve="' + esc(v.call) + '">Remove</button>' +
               // Stop Portal (owner, 2026-12-13): stops everything in that VE's portal except alarms.
               ' <button type="button" class="btn vp-stopbtn' + (veStops[v.call] ? ' is-on' : '') + '" data-vestop="' + esc(v.call) + '" data-on="' + (veStops[v.call] ? '' : '1') + '">' +
@@ -6444,6 +6925,33 @@
       if (!ok) return;
       call('session.removeve', { date: $('vp-board-date').value, slot: boardSession(), call: c }).then(loadRoster)
         .catch(function (err) { say($('vp-svs-status'), err.message, 'error'); });
+    });
+  });
+  /* Change (owner, 2026-12-28): Admin and up set a VE's room and function for the session. */
+  $('vp-svs-body').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-setve]'); if (!b) return;
+    var c = b.getAttribute('data-setve'), v = roster.filter(function (x) { return x.call === c; })[0]; if (!v) return;
+    var date = $('vp-board-date').value, slot = boardSession(), st = $('vp-svs-status'), was = funcWithSign(v.func, v.sign);
+    var done = ask('Change Room and Function: ' + c,
+      '<p>' + esc(v.name ? v.name + ' (' + c + ')' : c) + ' is ' + (v.room ? 'in ' + esc(v.room) : 'not in a room') + (was ? ' as ' + esc(was) : ', with no function') + ' for ' + esc(sessionLabel(slot)) + '.</p>' +
+      '<div class="vp-setve"><div><label class="dash-label" for="vp-setve-room">Room</label><select class="dash-input dash-select" id="vp-setve-room"></select></div>' +
+      '<div><label class="dash-label" for="vp-setve-func">Function</label><select class="dash-input dash-select" id="vp-setve-func"></select></div></div>' +
+      '<fieldset class="vp-multi" id="vp-setve-multi" hidden><legend class="dash-label">Functions</legend></fieldset>' +
+      '<p class="dash-hint">Their portal changes to match and names you. VEs see the PINs of applicants in their own room only. ExamTools is not changed.</p>', 'Save Change');
+    fillSelect($('vp-setve-room'), ROOM_OPTS, v.room ? '' : 'Room…'); fillSelect($('vp-setve-func'), FUNC_OPTS, 'Function…');
+    if (v.room) $('vp-setve-room').value = v.room;
+    var pick = funcPicker($('vp-setve-func'), $('vp-setve-multi')); pick.set(was);
+    $('vp-setve-room').focus();
+    done.then(function (ok) {
+      if (!ok) return;
+      var room = $('vp-setve-room').value, f = pick.get();
+      if (!room || !f) { say(st, 'Nothing was changed for ' + c + '. Choose both a room and a function.', 'error'); return; }
+      if (room === v.room && f === was) { say(st, c + ' is already in ' + room + ' as ' + f + '.', ''); return; }
+      b.disabled = true; say(st, 'Saving the change for ' + c + '…');
+      call('session.setve', { date: date, slot: slot, call: c, room: room, func: f }).then(function () {
+        say(st, (DEMO ? 'Demo: ' : '') + c + ' is now in ' + room + ' as ' + f + ' for ' + slot + '.', 'ok');
+        return Promise.all([loadRoster(), c === me.call ? loadSchedule() : null]);
+      }).catch(function (err) { b.disabled = false; say(st, err.message, 'error'); });
     });
   });
   // The unlabelled /needves button is gone (owner, 2026-12-07): /needves is on the VE Page-Out tab.
@@ -7491,7 +7999,10 @@
   if (DEMO || token) {
     call('me').then(function (res) {
       me = res.user; showSignedIn(); flush();
-      if (ws.defaultsDay !== centralDate(new Date(nowMs()))) loginDefaults();   // first visit of a new day
+      // First visit of a new day, or the first since signing in at VE Access (js/ve-signin.js).
+      var fresh = false;
+      try { fresh = !DEMO && !!LS.getItem('vp-signed-in'); if (fresh) LS.removeItem('vp-signed-in'); } catch (e) {}
+      if (fresh || ws.defaultsDay !== centralDate(new Date(nowMs()))) loginDefaults();
     })
       .catch(function (err) { if (err.code !== 'auth') showSignIn(err.message); });
   } else {

@@ -14,3 +14,10 @@ workers_dev = true
 [[kv_namespaces]]
 binding = "REVIEWS"
 id = "PASTE_THE_ID_WRANGLER_PRINTS"
+
+# VE sign-in: at most 20 requests a minute from one connection, counted at each
+# Cloudflare location. The Worker also counts wrong PINs by the day.
+[[ratelimits]]
+name = "SIGNIN_LIMIT"
+namespace_id = "2701"
+simple = { limit = 20, period = 60 }

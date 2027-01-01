@@ -110,12 +110,10 @@ node tools/parc-lock.mjs
 It prompts, re-encrypts every page and PDF with a fresh salt, and invalidates every
 VE's cached key so everyone is asked again. The passphrase is never written to the repo.
 
-**The passcode is currently `2018`**, built with `--allow-weak`. Short codes are refused
-by default for a reason: the published ciphertext lets an attacker guess offline with no
-rate limit, and 10,000 four-digit combinations fall in about two hours on a Raspberry Pi
-and under a second on a GPU. It still keeps the scripts out of every search index
-completely, and stops anyone casually poking around. It will not stop someone who decides
-to target it. Upgrading is one command with no `--allow-weak`.
+Never write it here: this repository is public. Short codes are refused unless
+`--allow-weak` is given, because the published ciphertext can be guessed at offline.
+Use four words or more. VEs normally sign in with callsign and PIN; the passphrase is
+the backup (DEPLOY.md, "VE sign-in").
 
 ## Before pushing
 
